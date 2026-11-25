@@ -1,0 +1,15 @@
+CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY, clearing_code TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth(tenant TEXT PRIMARY KEY REFERENCES organizations(id), encrypted TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS contacts(tenant TEXT REFERENCES organizations(id), id TEXT, stripe_customer TEXT UNIQUE, PRIMARY KEY(tenant,id));
+CREATE TABLE IF NOT EXISTS agreements(id TEXT PRIMARY KEY, tenant TEXT NOT NULL, contact TEXT NOT NULL, cap INTEGER NOT NULL CHECK(cap>0), FOREIGN KEY(tenant,contact) REFERENCES contacts(tenant,id));
+CREATE TABLE IF NOT EXISTS templates(tenant TEXT REFERENCES organizations(id), id TEXT, agreement TEXT UNIQUE REFERENCES agreements(id), PRIMARY KEY(tenant,id));
+CREATE TABLE IF NOT EXISTS invoices(tenant TEXT, id TEXT, number TEXT NOT NULL, contact TEXT NOT NULL, agreement TEXT REFERENCES agreements(id), cycle TEXT, PRIMARY KEY(tenant,id), UNIQUE(agreement,cycle), FOREIGN KEY(tenant,contact) REFERENCES contacts(tenant,id));
+CREATE TABLE IF NOT EXISTS authorizations(id TEXT PRIMARY KEY, agreement TEXT NOT NULL REFERENCES agreements(id), method TEXT NOT NULL, state TEXT NOT NULL, payment_method TEXT, mandate TEXT, cap INTEGER NOT NULL, consent TEXT NOT NULL, created INTEGER NOT NULL, starts TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active ON authorizations(agreement) WHERE state='active';
+CREATE TABLE IF NOT EXISTS attempts(id TEXT PRIMARY KEY, tenant TEXT NOT NULL, invoice TEXT NOT NULL, auth TEXT REFERENCES authorizations(id), amount INTEGER NOT NULL, currency TEXT NOT NULL, method TEXT NOT NULL, mode TEXT NOT NULL, intent TEXT UNIQUE, state TEXT NOT NULL, created INTEGER NOT NULL, FOREIGN KEY(tenant,invoice) REFERENCES invoices(tenant,id));
+CREATE UNIQUE INDEX IF NOT EXISTS one_collection ON attempts(tenant,invoice) WHERE state NOT IN ('failed','canceled');
+CREATE TABLE IF NOT EXISTS reconciliation(attempt TEXT PRIMARY KEY REFERENCES attempts(id), xero_payment TEXT UNIQUE, state TEXT NOT NULL, updated INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS events(source TEXT, id TEXT, payload TEXT NOT NULL, created INTEGER NOT NULL, PRIMARY KEY(source,id));
+CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, kind TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued', due INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, error TEXT);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, action TEXT NOT NULL, subject TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS limits(key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);

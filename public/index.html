@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Invoice payments</title><link rel="stylesheet" href="/style.css"><script type="module" src="/assets/portal.js"></script></head>
+<body>
+<header class="top"><div class="shell bar"><a href="/" class="brand"><span class="mark" aria-hidden="true">↗</span> Invoice payments</a><a class="quiet" href="/admin">Demo dashboard ↗</a></div></header>
+<main class="shell">
+<section class="hero"><p id="mode" class="eyebrow">PAYMENT PORTAL</p><h1>Pay your invoice</h1><p>Make a card payment or authorize monthly payments for an eligible billing agreement.</p></section>
+<div class="layout">
+<section class="panel" aria-labelledby="payment-heading">
+<h2 id="payment-heading">Payment details</h2>
+<form id="lookup"><label for="number">Invoice number</label><div class="group"><input id="number" name="number" maxlength="100" placeholder="e.g. INV-0100" required><button class="secondary" id="lookup-button" disabled>Look up</button></div><p class="hint">Use the invoice access link provided to you.</p></form>
+<form id="payment" hidden>
+<fieldset><legend>How would you like to pay?</legend>
+<label class="choice"><input type="radio" name="frequency" value="once" checked><span>Make a one-time payment<small>Pay the current balance by card.</small></span></label>
+<label class="choice"><input type="radio" name="frequency" value="monthly"><span>Set up monthly recurring payments<small>Authorize collections for this billing agreement.</small></span></label>
+</fieldset>
+<fieldset id="methods" hidden><legend>Payment method</legend>
+<label class="choice"><input type="radio" name="method" value="card" checked>Credit or debit card</label>
+<label class="choice"><input type="radio" name="method" value="au_becs_debit">Australian BECS Direct Debit</label>
+</fieldset>
+<div id="consents" hidden><p id="terms" class="hint"></p><label class="check"><input id="consent" type="checkbox"> I authorize monthly collections.</label><label class="check"><input id="initial" type="checkbox"> Also collect the current invoice balance.</label></div>
+<div id="element" hidden></div><div id="mock-details" class="notice" hidden>Simulation uses a fixture payment method. No card or bank details are collected.</div>
+<button id="submit" class="primary">Continue to payment</button>
+</form>
+<div id="recovery" hidden><button id="resume" class="secondary">Complete payment authentication</button> <button id="replace" class="secondary">Pay outstanding balance by card</button> <button id="manage" class="secondary">Update monthly payment method</button> <button id="cancel" class="secondary">Cancel monthly authorization</button></div>
+<p id="message" class="message" role="status" aria-live="polite"></p>
+</section>
+<aside class="panel summary"><h2>Invoice summary</h2><p id="empty" class="hint">Look up your invoice to see the amount due.</p><dl id="summary" hidden><dt>Invoice</dt><dd id="invoice"></dd><dt>Due date</dt><dd id="due"></dd><dt>Description</dt><dd id="description"></dd></dl><div class="total"><span>Amount due</span><strong id="amount">—</strong></div><p id="payment-status" class="hint" role="status"></p></aside>
+</div>
+</main><footer class="shell footer">Invoice balances are provided by Xero.</footer></body></html>

@@ -1,0 +1,77 @@
+import {api,el,message,money} from './api.js';
+let token='';
+function button(text:string,run:()=>Promise<void>){
+  const node=document.createElement('button');node.className='secondary';node.textContent=text;
+  node.onclick=()=>void runAction(run);return node;
+}
+async function runAction(run:()=>Promise<void>){
+  message('feedback','Working…');
+  try{await run();message('feedback','Done.');}catch(error){message('feedback',(error as Error).message,true);}
+}
+function table(title:string,rows:any[],columns:string[],actions?:(row:any)=>HTMLElement[]){
+  const panel=document.createElement('section');panel.className='panel';
+  const heading=document.createElement('h2');heading.textContent=title;panel.append(heading);
+  if(!rows.length){panel.append('No records.');return panel;}
+  const wrap=document.createElement('div');wrap.className='table-wrap';
+  const grid=document.createElement('table');
+  const header=grid.createTHead().insertRow();
+  for(const name of [...columns,...(actions?['actions']:[])]){
+    const cell=document.createElement('th');cell.scope='col';cell.textContent=name.replaceAll('_',' ');header.append(cell);
+  }
+  const body=grid.createTBody();
+  for(const row of rows){
+    const line=body.insertRow();
+    for(const name of columns){
+      const value=row[name];line.insertCell().textContent=value==null?'—':name==='amount'||name==='cap'?money(value):
+        ['created','updated'].includes(name)?new Date(value).toLocaleString():String(value);
+    }
+    if(actions)line.insertCell().append(...actions(row));
+  }
+  wrap.append(grid);panel.append(wrap);return panel;
+}
+async function dashboard(){
+  const s=await api('admin/state',token);
+  const simulation=s.mode==='Simulation';
+  el('seed').hidden=!simulation;el('connect').hidden=simulation;
+  el('controls').hidden=false;
+  el('state').replaceChildren(
+    table('Connections',[s],['mode','xero','stripe']),
+    table('Invoices',s.invoices,['number','id','agreement','cycle','amount','due','status']),
+    table('Recurring authorizations',s.authorizations,['agreement','state','method','payment_method','mandate','cap','created']),
+    table('Payment attempts',s.attempts,['invoice','intent','state','method','amount','mode'],row=>simulation&&row.state==='processing'?
+      [button('Simulate success',async()=>{await api('admin/settle',token,{id:row.intent});await dashboard();}),
+       button('Simulate failure',async()=>{await api('admin/settle',token,{id:row.intent,fail:true});await dashboard();})]:[]),
+    table('Xero reconciliation',s.reconciliation,['attempt','xero_payment','state','updated']),
+    table('Background jobs',s.jobs,['id','kind','state','tries','error'],row=>row.state==='review'?
+      [button('Retry job',async()=>{await api('admin/retry',token,{id:row.id});await dashboard();})]:[]),
+    table('Webhook history',s.events,['source','id','payload','created']),table('Audit history',s.audit,['action','subject','created'])
+  );
+}
+el<HTMLFormElement>('login').onsubmit=event=>{
+  event.preventDefault();token=el<HTMLInputElement>('token').value;
+  void runAction(async()=>{await dashboard();el('login').hidden=true;el<HTMLInputElement>('token').value='';});
+};
+el('refresh').onclick=()=>void runAction(dashboard);
+el('detect').onclick=()=>void runAction(async()=>{await api('admin/detect',token,{});await dashboard();});
+el('connect').onclick=()=>void runAction(async()=>{const {url}=await api('admin/connect',token,{});location.assign(url);});
+for(const [id,path] of [['seed','seed'],['link-form','link'],['map','map']]){
+  const form=el<HTMLFormElement>(id);
+  form.onsubmit=event=>{
+    event.preventDefault();
+    const fields:Record<string,unknown>=Object.fromEntries(new FormData(form));
+    if(id==='seed')fields.cycle=Number(fields.cycle);
+    if(id==='map')fields.cap=Number(fields.cap);
+    void runAction(async()=>{
+      const response=await api('admin/'+path,token,fields);
+      el<HTMLAnchorElement>('link').href=response.link;
+      el('fixture').textContent=response.number??'';
+      el('link-result').hidden=false;await dashboard();
+    });
+  };
+}
+
+el<HTMLFormElement>('cap-form').onsubmit=event=>{
+  event.preventDefault();
+  const fields=new FormData(event.currentTarget as HTMLFormElement);
+  void runAction(async()=>{await api('admin/cap',token,{agreement:fields.get('agreement'),cap:Number(fields.get('cap'))});await dashboard();});
+};
