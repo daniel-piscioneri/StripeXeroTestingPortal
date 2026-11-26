@@ -10,7 +10,7 @@ const dir=await mkdtemp(join(tmpdir(),'invoice-browser-'));
 const origin='http://127.0.0.1:'+ (process.env.BROWSER_TEST_PORT??'39172');
 const admin=randomBytes(24).toString('hex');
 const server=spawn(process.execPath,['--import','tsx','src/server.ts'],{env:{...process.env,PORTAL_MODE:'mock',PORTAL_ORIGIN:origin,
-  PORT:new URL(origin).port,BIND_ADDRESS:'127.0.0.1',PORTAL_KEY:randomBytes(32).toString('base64'),ADMIN_TOKEN:admin,DATABASE_PATH:join(dir,'test.sqlite')}});
+  LOCAL_SAMPLE_INVOICE:'yes',PORT:new URL(origin).port,BIND_ADDRESS:'127.0.0.1',PORTAL_KEY:randomBytes(32).toString('base64'),ADMIN_TOKEN:admin,DATABASE_PATH:join(dir,'test.sqlite')}});
 let log='';
 server.stderr.on('data',b=>{log+=String(b);});
 async function until(check:()=>Promise<boolean>){
@@ -72,6 +72,22 @@ try{
   await page.locator('#invoice').getByText(second.number,{exact:true}).waitFor();
   await page.locator('#amount').getByText(/AUD\s*550\.00/).waitFor();
   console.log('PASS browser dashboard invoice action, signed access and prefilled INV-ONCE-101');
+  const sample=await browser.newPage({viewport:{width:390,height:844}});
+  await sample.goto(origin);
+  const loadSample=sample.getByRole('button',{name:'Load sample invoice'});
+  await loadSample.click();
+  await sample.locator('#invoice').getByText(/^INV-SAMPLE-/).waitFor();
+  await sample.locator('#amount').getByText(/AUD\s*550\.00/).waitFor();
+  const paidNumber=await sample.locator('#invoice').textContent();
+  assert.equal(sample.url(),origin+'/');
+  await sample.getByRole('button',{name:'Continue to payment'}).click();
+  await sample.getByRole('button',{name:'Confirm payment'}).click();
+  await sample.getByText('Payment confirmed and recorded in Xero.').waitFor();
+  await loadSample.click();
+  await sample.locator('#amount').getByText(/AUD\s*550\.00/).waitFor();
+  assert.notEqual(await sample.locator('#invoice').textContent(),paidNumber);
+  await sample.close();
+  console.log('PASS browser direct sample loading, simulated payment and a fresh sample after payment');
   for(const method of ['card','au_becs_debit']){
     const f=await api('admin/seed',{method,cycle:0});
     await lookup(payer,f);

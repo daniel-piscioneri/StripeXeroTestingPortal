@@ -12,9 +12,11 @@ try{
   // The signed link still works on this page when browser storage is blocked.
 }
 if(link||location.search)history.replaceState(null,'',location.pathname);
-const config=await api<{mock:boolean;publishable:string|null;terms:string}>('config');
+const config=await api<{mock:boolean;localSample:boolean;publishable:string|null;terms:string}>('config');
 el('mode').textContent=config.mock?'SIMULATION · NO FUNDS MOVE':'STRIPE TEST MODE';
-if(config.mock && !token)el('invoice-hint').textContent='In the Demo dashboard, find your invoice and select Open payment page.';
+if(config.mock && !token)el('invoice-hint').textContent=config.localSample?
+  'Load a sample invoice to try a one-time card payment.':
+  'In the Demo dashboard, find your invoice and select Open payment page.';
 const form=el<HTMLFormElement>('payment');
 const submit=el<HTMLButtonElement>('submit');
 let invoice:Invoice|undefined;
@@ -49,8 +51,10 @@ form.addEventListener('change',event=>{
 });
 async function status(prefill=false){
   if(!token)return;
+  const access=token;
   try{
-    const s=await api('status',token);
+    const s=await api('status',access);
+    if(token!==access)return;
     const number=el<HTMLInputElement>('number');
     if(prefill&&!number.value)number.value=s.number;
     if(invoice)el('amount').textContent=money(s.amount);
@@ -66,7 +70,12 @@ async function status(prefill=false){
     el('recovery').hidden=el('resume').hidden&&el('cancel').hidden&&el('replace').hidden&&el('manage').hidden;
   }catch{ /* Lookup and action endpoints report actionable errors. */ }
 }
-if(token){void status(true);timer=window.setInterval(()=>void status(),10000);}
+const watchStatus=()=>{
+  window.clearInterval(timer);
+  void status(true);
+  timer=window.setInterval(()=>void status(),10000);
+};
+if(token)watchStatus();
 window.addEventListener('pagehide',()=>window.clearInterval(timer));
 el<HTMLFormElement>('lookup').addEventListener('submit',async event=>{
   event.preventDefault();if(busy)return;busy=true;
@@ -86,6 +95,29 @@ el<HTMLFormElement>('lookup').addEventListener('submit',async event=>{
   }catch(error){message('message',(error as Error).message,true);}finally{busy=false;}
 });
 el<HTMLButtonElement>('lookup-button').disabled=false;
+if(config.localSample && !link){
+  el('sample-actions').hidden=false;
+  const sample=el<HTMLButtonElement>('sample');
+  sample.onclick=async()=>{
+    if(busy)return;
+    busy=true;sample.disabled=true;
+    message('message','Loading a sample invoice…');
+    try{
+      const demo=await api<{token:string;number:string}>('local-sample','',{});
+      token=demo.token;
+      el<HTMLInputElement>('number').value=demo.number;
+      el('invoice-hint').textContent='This sample invoice is ready for a simulated one-time card payment.';
+      el('payment-status').textContent='';
+      el('recovery').hidden=true;
+      form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.checked=true;
+      watchStatus();
+    }catch(error){
+      message('message',(error as Error).message,true);
+      return;
+    }finally{busy=false;sample.disabled=false;}
+    el<HTMLFormElement>('lookup').requestSubmit();
+  };
+}
 async function client(){
   if(stripe)return stripe;
   await new Promise<void>((resolve,reject)=>{

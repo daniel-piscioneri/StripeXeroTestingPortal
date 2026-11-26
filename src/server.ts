@@ -17,6 +17,8 @@ const mock=env.PORTAL_MODE==='mock';
 if(!mock && env.PORTAL_MODE!=='live-test')throw new Error('Select mock or live-test PORTAL_MODE');
 const origin=new URL(env.PORTAL_ORIGIN ?? 'http://localhost:3000');
 if(!['localhost','127.0.0.1'].includes(origin.hostname) && origin.protocol!=='https:')throw new Error('HTTPS required');
+const bindAddress=env.BIND_ADDRESS??'127.0.0.1';
+const localSample=mock && env.LOCAL_SAMPLE_INVOICE==='yes' && bindAddress==='127.0.0.1' && origin.hostname==='127.0.0.1';
 const secret=env.ADMIN_TOKEN??'';
 if(secret.length<24)throw new Error('ADMIN_TOKEN needs at least 24 characters');
 const security=new Security(Buffer.from(env.PORTAL_KEY??'','base64'));
@@ -78,8 +80,22 @@ async function owned(req:express.Request){
   if(invoice.contact!==c.contact)throw new Problem(403,'Invoice ownership has changed.');
   return invoice;
 }
-const formatLink=(i:Invoice)=>origin.origin+'/#'+security.sign({purpose:'invoice',id:i.id,tenant,contact:i.contact,exp:Date.now()+24*60*60*1000});
-app.get('/api/config',(_req,res)=>res.json({mock,publishable:mock?null:env.STRIPE_PUBLISHABLE,terms}));
+const signInvoice=(i:Invoice)=>security.sign({purpose:'invoice',id:i.id,tenant,contact:i.contact,exp:Date.now()+24*60*60*1000});
+const formatLink=(i:Invoice)=>origin.origin+'/#'+signInvoice(i);
+app.get('/api/config',(_req,res)=>res.json({mock,localSample,publishable:mock?null:env.STRIPE_PUBLISHABLE,terms}));
+if(localSample && provider instanceof Mock){
+  app.post('/api/local-sample',(_req,res)=>{
+    const key=randomUUID();
+    const id='local-sample-'+key;
+    const invoice=provider.put<Invoice>('invoice:'+id,{
+      id,number:'INV-SAMPLE-'+key.slice(0,8).toUpperCase(),tenant,contact:'local-sample',
+      currency:'AUD',amount:55000,status:'AUTHORISED',type:'ACCREC',due:day(),description:'Sample one-time card payment'
+    });
+    engine.register(invoice);
+    db.audit('local sample invoice created',id);
+    res.json({token:signInvoice(invoice),number:invoice.number});
+  });
+}
 app.post('/api/lookup',async(req,res)=>{
   const i=eligible(await owned(req));
   if(typeof req.body.number!=='string' || req.body.number.length>100 || req.body.number.trim()!==i.number)throw new Problem(404,'Invoice unavailable for this link.');
@@ -281,7 +297,7 @@ app.use((error:unknown,_req:express.Request,res:express.Response,_next:express.N
   res.status(status).json({error:error instanceof Problem?error.message:'The request could not be completed. Try again or contact support.'});
 });
 const port=Number(env.PORT??(origin.port||3000));
-app.listen(port,env.BIND_ADDRESS??'127.0.0.1',()=>{
+app.listen(port,bindAddress,()=>{
   engine.recoverInterrupted();
   db.run("DELETE FROM jobs WHERE kind='oauth-state' AND due<?",Date.now());
   engine.scheduleScan();engine.detect();void engine.work();

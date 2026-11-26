@@ -4,6 +4,10 @@ This isolated TypeScript application provides a customer portal and protected op
 
 ## Start the local simulation
 
+For the quickest one-time payment demo, install Node.js 24 or newer and run `npm ci`, `npm run build`, and `node start-demo.mjs`. Open the address printed by the launcher (port 3001 by default) and select **Load sample invoice**. The button creates a fresh simulated invoice, grants access to that invoice and loads its AUD 550 balance. The launcher also prints the dashboard token for the recurring demos.
+
+To configure the simulator manually, use the environment template instead:
+
 ```bash
 npm ci
 cp .env.example .env

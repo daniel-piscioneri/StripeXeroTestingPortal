@@ -1,0 +1,18 @@
+LOCAL PAYMENT PORTAL SIMULATION
+
+Install Node.js 24 or newer. Open Terminal or PowerShell in this folder and run:
+
+  npm ci
+  npm run build
+  node start-demo.mjs
+
+Open http://127.0.0.1:3001/ in a browser on the same computer.
+Choose Load sample invoice. A fresh AUD 550 sample appears automatically.
+Choose Continue to payment and Confirm payment to finish the simulation.
+Keep the terminal open while using the site.
+
+For recurring payment demos, use the dashboard linked from the portal and
+unlock it with the local demo token printed in the terminal. See README.md.
+
+The launcher only accepts connections from your device. It uses simulated
+Stripe and Xero providers.
