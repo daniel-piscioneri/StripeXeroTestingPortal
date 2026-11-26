@@ -7,7 +7,7 @@
 <div class="layout">
 <section class="panel" aria-labelledby="payment-heading">
 <h2 id="payment-heading">Payment details</h2>
-<form id="lookup"><label for="number">Invoice number</label><div class="group"><input id="number" name="number" maxlength="100" placeholder="e.g. INV-0100" required><button class="secondary" id="lookup-button" disabled>Look up</button></div><p class="hint">Use the invoice access link provided to you.</p></form>
+<form id="lookup"><label for="number">Invoice number</label><div class="group"><input id="number" name="number" maxlength="100" autocomplete="off" placeholder="e.g. INV-0100" required><button class="secondary" id="lookup-button" disabled>Look up</button></div><p id="invoice-hint" class="hint">Use the invoice access link provided to you.</p></form>
 <form id="payment" hidden>
 <fieldset><legend>How would you like to pay?</legend>
 <label class="choice"><input type="radio" name="frequency" value="once" checked><span>Make a one-time payment<small>Pay the current balance by card.</small></span></label>

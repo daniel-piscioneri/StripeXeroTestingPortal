@@ -39,6 +39,8 @@ try{
   const link=page.getByRole('link',{name:'Open invoice payment link'});
   await link.waitFor();
   const first={link:(await link.getAttribute('href'))!,number:'INV-ONCE-100'};
+  const second=await api('admin/seed',{method:'once',cycle:1});
+  assert.equal(second.number,'INV-ONCE-101');
   async function lookup(page:Page,fixture:{link:string;number:string}){
     await page.goto(origin+'/');
     await page.goto(fixture.link);
@@ -50,17 +52,26 @@ try{
   }
   const payer=await browser.newPage({viewport:{width:390,height:844}});
   await payer.goto(origin);
-  await payer.getByLabel('Invoice number').fill(first.number);
+  await payer.getByLabel('Invoice number').fill(second.number);
   await payer.getByRole('button',{name:'Look up'}).click();
   await payer.getByText('A valid invoice access link is required.').waitFor();
   await api('admin/state',undefined,'invalid',403);
   await api('lookup',{number:'WRONG'},first.link.split('#')[1],404);
+  await api('lookup',{number:second.number},first.link.split('#')[1],404);
   await lookup(payer,first);
   await payer.getByRole('button',{name:'Continue to payment'}).click();
   await payer.getByRole('button',{name:'Confirm payment'}).click();
   await payer.getByText('Payment confirmed and recorded in Xero.').waitFor();
   await api('lookup',{number:first.number},first.link.split('#')[1],409);
   console.log('PASS browser one-time card, access controls and invoice balance');
+  await page.getByRole('button',{name:'Refresh dashboard'}).click();
+  const row=page.getByRole('row').filter({hasText:second.number});
+  await row.getByRole('button',{name:'Open payment page'}).click();
+  await page.waitForFunction(number=>document.querySelector<HTMLInputElement>('#number')?.value===number,second.number);
+  await page.getByRole('button',{name:'Look up'}).click();
+  await page.locator('#invoice').getByText(second.number,{exact:true}).waitFor();
+  await page.locator('#amount').getByText(/AUD\s*550\.00/).waitFor();
+  console.log('PASS browser dashboard invoice action, signed access and prefilled INV-ONCE-101');
   for(const method of ['card','au_becs_debit']){
     const f=await api('admin/seed',{method,cycle:0});
     await lookup(payer,f);

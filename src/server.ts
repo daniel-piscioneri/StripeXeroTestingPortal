@@ -105,7 +105,7 @@ app.get('/api/status',async(req,res)=>{
   const i=await owned(req);
   const a=engine.agreement(i.id);
   const p=db.get('SELECT state,mode,intent,method FROM attempts WHERE tenant=? AND invoice=? ORDER BY created DESC,rowid DESC LIMIT 1',tenant,i.id);
-  res.json({amount:i.amount,payment:p?.state??null,
+  res.json({number:i.number,amount:i.amount,payment:p?.state??null,
     canResume:!!(p?.intent && p.mode==='automatic' && p.method==='card' && p.state==='requires_action'),
     canReplace:!!(p?.intent && p.mode==='automatic' && p.state==='action_required' && i.amount>0),
     agreement:a && ['AUTHORISED','PAID'].includes(i.status)?{number:i.number,amount:i.amount,due:i.due,description:i.description,agreement:{cap:a.cap,cycle:a.cycle}}:null,
@@ -205,7 +205,7 @@ app.post('/api/admin/link',async(req,res)=>{
   const i=await provider.invoice(tenant,id);
   if(i.status!=='PAID' || !engine.agreement(i.id))eligible(i);
   engine.register(i);db.audit('invoice access link issued',id);
-  res.json({link:formatLink(i)});
+  res.json({link:formatLink(i),number:i.number});
 });
 app.post('/api/admin/cap',(req,res)=>{
   const {agreement,cap}=req.body;

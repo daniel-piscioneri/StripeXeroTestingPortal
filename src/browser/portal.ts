@@ -4,11 +4,17 @@ type StripeElements={create(type:string):{mount(id:string):void};submit():Promis
 type StripeClient={elements(options:{clientSecret:string}):StripeElements;confirmPayment(options:object):Promise<{error?:{message:string}}>;confirmSetup(options:object):Promise<{error?:{message:string}}>;handleNextAction(options:object):Promise<{error?:{message:string}}>};
 window.addEventListener('hashchange',()=>{if(location.hash)location.reload();});
 const link=location.hash.slice(1);
-if(link){sessionStorage.setItem('invoice-access',link);history.replaceState(null,'',location.pathname);}
-const token=sessionStorage.getItem('invoice-access')??'';
-if(location.search){history.replaceState(null,'',location.pathname);}
+let token=link;
+try{
+  if(link)sessionStorage.setItem('invoice-access',link);
+  else token=sessionStorage.getItem('invoice-access')??'';
+}catch{
+  // The signed link still works on this page when browser storage is blocked.
+}
+if(link||location.search)history.replaceState(null,'',location.pathname);
 const config=await api<{mock:boolean;publishable:string|null;terms:string}>('config');
 el('mode').textContent=config.mock?'SIMULATION · NO FUNDS MOVE':'STRIPE TEST MODE';
+if(config.mock && !token)el('invoice-hint').textContent='In the Demo dashboard, find your invoice and select Open payment page.';
 const form=el<HTMLFormElement>('payment');
 const submit=el<HTMLButtonElement>('submit');
 let invoice:Invoice|undefined;
@@ -41,10 +47,12 @@ form.addEventListener('change',event=>{
   const target=event.target as HTMLInputElement;
   if(target.type==='radio'||activeSecret)change();
 });
-async function status(){
+async function status(prefill=false){
   if(!token)return;
   try{
     const s=await api('status',token);
+    const number=el<HTMLInputElement>('number');
+    if(prefill&&!number.value)number.value=s.number;
     if(invoice)el('amount').textContent=money(s.amount);
     const descriptions:Record<string,string>={reconciled:'Payment confirmed and recorded in Xero.',succeeded:'Payment confirmed. Xero reconciliation is pending.',processing:'Payment is processing. Bank confirmation is pending.',requires_action:'Payment requires authentication.',action_required:'Payment needs attention.',canceled:'Payment canceled.'};
     const notes=[descriptions[s.payment],s.authorization?.state==='active'?'Monthly authorization active.':s.authorization?.state==='pending'?'Monthly authorization awaiting confirmation.':s.authorization?.state==='revoked'?'Monthly authorization canceled.':''].filter(Boolean);
@@ -58,7 +66,7 @@ async function status(){
     el('recovery').hidden=el('resume').hidden&&el('cancel').hidden&&el('replace').hidden&&el('manage').hidden;
   }catch{ /* Lookup and action endpoints report actionable errors. */ }
 }
-if(token){void status();timer=window.setInterval(()=>void status(),10000);}
+if(token){void status(true);timer=window.setInterval(()=>void status(),10000);}
 window.addEventListener('pagehide',()=>window.clearInterval(timer));
 el<HTMLFormElement>('lookup').addEventListener('submit',async event=>{
   event.preventDefault();if(busy)return;busy=true;

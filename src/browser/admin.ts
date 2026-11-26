@@ -36,7 +36,12 @@ async function dashboard(){
   el('controls').hidden=false;
   el('state').replaceChildren(
     table('Connections',[s],['mode','xero','stripe']),
-    table('Invoices',s.invoices,['number','id','agreement','cycle','amount','due','status']),
+    table('Invoices',s.invoices,['number','id','agreement','cycle','amount','due','status'],row=>
+      row.type==='ACCREC'&&row.status==='AUTHORISED'&&row.currency==='AUD'&&row.amount>0?
+        [button('Open payment page',async()=>{
+          const {link}=await api<{link:string}>('admin/link',token,{id:row.id});
+          location.assign(link);
+        })]:[]),
     table('Recurring authorizations',s.authorizations,['agreement','state','method','payment_method','mandate','cap','created']),
     table('Payment attempts',s.attempts,['invoice','intent','state','method','amount','mode'],row=>simulation&&row.state==='processing'?
       [button('Simulate success',async()=>{await api('admin/settle',token,{id:row.intent});await dashboard();}),
