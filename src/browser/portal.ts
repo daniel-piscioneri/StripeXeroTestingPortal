@@ -4,21 +4,28 @@ type StripeElements={create(type:string):{mount(id:string):void};submit():Promis
 type StripeClient={elements(options:{clientSecret:string}):StripeElements;confirmPayment(options:object):Promise<{error?:{message:string}}>;confirmSetup(options:object):Promise<{error?:{message:string}}>;handleNextAction(options:object):Promise<{error?:{message:string}}>};
 window.addEventListener('hashchange',()=>{if(location.hash)location.reload();});
 const link=location.hash.slice(1);
-let token=link;
-try{
-  if(link)sessionStorage.setItem('invoice-access',link);
-  else token=sessionStorage.getItem('invoice-access')??'';
-}catch{
-  // The signed link still works on this page when browser storage is blocked.
-}
 if(link||location.search)history.replaceState(null,'',location.pathname);
 const config=await api<{mock:boolean;localSample:boolean;publishable:string|null;terms:string}>('config');
+const accessKey=config.mock?'invoice-access':'native-invoice-access';
+let token=config.mock?link:'';
+try{
+  if(token)sessionStorage.setItem(accessKey,token);
+  else token=sessionStorage.getItem(accessKey)??'';
+}catch{ /* Continue in memory when browser storage is blocked. */ }
 el('mode').textContent=config.mock?'SIMULATION · NO FUNDS MOVE':'STRIPE TEST MODE';
 if(config.mock && !token)el('invoice-hint').textContent=config.localSample?
   'Load a sample invoice to try a one-time card payment.':
   'In the Demo dashboard, find your invoice and select Open payment page.';
 const form=el<HTMLFormElement>('payment');
+const lookupForm=el<HTMLFormElement>('lookup');
+const verificationForm=el<HTMLFormElement>('verification');
+const numberField=el<HTMLInputElement>('number');
+const emailField=el<HTMLInputElement>('invoice-email');
+const codeField=el<HTMLInputElement>('verification-code');
+const send=el<HTMLButtonElement>('send-code');
+const verify=el<HTMLButtonElement>('verify-code');
 const submit=el<HTMLButtonElement>('submit');
+let challenge='';
 let invoice:Invoice|undefined;
 let stripe:StripeClient|undefined;
 let elements:StripeElements|undefined;
@@ -32,6 +39,27 @@ function clearComponent(){
   if(elements)mounted?.destroy?.();
   elements=undefined;mounted=undefined;activeSecret='';
   el('element').replaceChildren();el('element').hidden=true;el('mock-details').hidden=true;
+}
+function clearInvoice(){
+  clearComponent();form.hidden=true;invoice=undefined;
+  el('summary').hidden=true;el('empty').hidden=false;el('amount').textContent='—';
+}
+function showSummary(details:Pick<Invoice,'number'|'due'|'description'|'amount'>){
+  el('invoice').textContent=details.number;el('due').textContent=details.due||'Not specified';
+  el('description').textContent=details.description;el('amount').textContent=money(details.amount);
+  el('empty').hidden=true;el('summary').hidden=false;
+}
+function useNativeAccess(value:string){
+  token=value;
+  try{
+    if(value)sessionStorage.setItem(accessKey,value);
+    else sessionStorage.removeItem(accessKey);
+  }catch{ /* The current page can still use the verified session. */ }
+}
+function showVerification(verified:boolean){
+  lookupForm.hidden=verified;
+  verificationForm.hidden=verified||!challenge;
+  el('different-invoice').hidden=!verified;
 }
 let mounted:{mount(id:string):void;destroy?:()=>void}|undefined;
 function frequency(){return new FormData(form).get('frequency');}
@@ -55,8 +83,7 @@ async function status(prefill=false){
   try{
     const s=await api('status',access);
     if(token!==access)return;
-    const number=el<HTMLInputElement>('number');
-    if(prefill&&!number.value)number.value=s.number;
+    if(prefill&&!numberField.value)numberField.value=s.number;
     if(invoice)el('amount').textContent=money(s.amount);
     const descriptions:Record<string,string>={reconciled:'Payment confirmed and recorded in Xero.',succeeded:'Payment confirmed. Xero reconciliation is pending.',processing:'Payment is processing. Bank confirmation is pending.',requires_action:'Payment requires authentication.',action_required:'Payment needs attention.',canceled:'Payment canceled.'};
     const notes=[descriptions[s.payment],s.authorization?.state==='active'?'Monthly authorization active.':s.authorization?.state==='pending'?'Monthly authorization awaiting confirmation.':s.authorization?.state==='revoked'?'Monthly authorization canceled.':''].filter(Boolean);
@@ -68,33 +95,82 @@ async function status(prefill=false){
     el('replace').hidden=!canReplace;
     el('cancel').hidden=!['active','pending'].includes(s.authorization?.state);
     el('recovery').hidden=el('resume').hidden&&el('cancel').hidden&&el('replace').hidden&&el('manage').hidden;
+    if(!config.mock&&prefill&&!challenge&&!busy){
+      showVerification(true);
+      numberField.value=s.number;
+      if(s.status==='PAID')showSummary(s);
+      else if(s.status==='AUTHORISED')void loadInvoice();
+    }
   }catch{ /* Lookup and action endpoints report actionable errors. */ }
 }
-const watchStatus=()=>{
+const watchStatus=(prefill=true)=>{
   window.clearInterval(timer);
-  void status(true);
-  timer=window.setInterval(()=>void status(),10000);
+  void status(prefill);
+  timer=window.setInterval(()=>void status(),config.mock?10000:30000);
 };
-if(token)watchStatus();
 window.addEventListener('pagehide',()=>window.clearInterval(timer));
-el<HTMLFormElement>('lookup').addEventListener('submit',async event=>{
-  event.preventDefault();if(busy)return;busy=true;
+async function loadInvoice(){
+  if(busy)return;busy=true;
   managing=false;
   el<HTMLInputElement>('initial').parentElement!.hidden=false;
   form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.parentElement!.hidden=false;
-  clearComponent();form.hidden=true;invoice=undefined;el('summary').hidden=true;el('empty').hidden=false;el('amount').textContent='—';
+  clearInvoice();
   message('message','Looking up invoice…');
   try{
-    invoice=await api<Invoice>('lookup',token,{number:el<HTMLInputElement>('number').value});
-    el('invoice').textContent=invoice.number;el('due').textContent=invoice.due||'Not specified';
-    el('description').textContent=invoice.description;el('amount').textContent=money(invoice.amount);
+    invoice=await api<Invoice>('lookup',token,{number:numberField.value});
+    showSummary(invoice);
     el('terms').textContent=invoice.agreement?config.terms+' Maximum per invoice: '+money(invoice.agreement.cap)+'.':'';
-    el('empty').hidden=true;el('summary').hidden=false;form.hidden=false;
+    form.hidden=false;
     for(const id of ['consent','initial'])el<HTMLInputElement>(id).checked=false;
     change();await status();
   }catch(error){message('message',(error as Error).message,true);}finally{busy=false;}
+}
+lookupForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(config.mock){await loadInvoice();return;}
+  if(busy)return;busy=true;send.disabled=true;
+  try{
+    const response=await api<{challenge:string}>('verification/start','',{number:numberField.value,email:emailField.value});
+    useNativeAccess('');window.clearInterval(timer);
+    challenge=response.challenge;
+    codeField.value='';send.textContent='Send a new code';showVerification(false);
+    message('message','If the details match Xero, a code will arrive by email. It expires in 10 minutes.');
+    codeField.focus();
+  }catch(error){message('message',(error as Error).message,true);}
+  finally{busy=false;send.disabled=false;}
 });
-el<HTMLButtonElement>('lookup-button').disabled=false;
+if(config.mock)el<HTMLButtonElement>('lookup-button').disabled=false;
+else {
+  el('lookup-button').hidden=true;el('email-fields').hidden=false;emailField.required=true;
+  el('invoice-hint').textContent='Use the email address recorded on the contact in Xero.';
+  verificationForm.onsubmit=async event=>{
+    event.preventDefault();
+    if(!challenge||busy)return;busy=true;verify.disabled=true;
+    let result:{number:string;status:string;token:string};
+    try{
+      result=await api('verification/confirm','',{challenge,code:codeField.value});
+      useNativeAccess(result.token);
+      challenge='';codeField.value='';emailField.value='';numberField.value=result.number;
+      showVerification(true);
+    }catch(error){message('message',(error as Error).message,true);return;}
+    finally{busy=false;verify.disabled=false;}
+    if(result.status==='PAID'){
+      message('message','This invoice is already paid in Xero.');
+      watchStatus();
+    }else{
+      await loadInvoice();watchStatus(false);
+    }
+  };
+  el('different-invoice').onclick=()=>{
+    if(busy)return;
+    useNativeAccess('');window.clearInterval(timer);
+    challenge='';lookupForm.reset();verificationForm.reset();send.textContent='Send verification code';
+    clearInvoice();el('recovery').hidden=true;el('payment-status').textContent='';showVerification(false);
+    form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.checked=true;
+    message('message','');numberField.focus();
+  };
+}
+if(token)watchStatus();
 if(config.localSample && !link){
   el('sample-actions').hidden=false;
   const sample=el<HTMLButtonElement>('sample');
@@ -115,7 +191,7 @@ if(config.localSample && !link){
       message('message',(error as Error).message,true);
       return;
     }finally{busy=false;sample.disabled=false;}
-    el<HTMLFormElement>('lookup').requestSubmit();
+    await loadInvoice();
   };
 }
 async function client(){
@@ -203,6 +279,6 @@ el('replace').onclick=async()=>{
     const {number}=await api('replace',token,{});
     el<HTMLInputElement>('number').value=number;
     form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.checked=true;
-    el<HTMLFormElement>('lookup').requestSubmit();
+    await loadInvoice();
   }catch(error){message('message',(error as Error).message,true);}
 };

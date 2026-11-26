@@ -3,11 +3,15 @@ import { eligible, minorUnits, Problem, type Provider, type Intent, type Setup, 
 import { Security } from './security.ts';
 import { Store } from './store.ts';
 
-type Tokens = {access_token:string;refresh_token:string;expires_in:number; expires?:number};
+type Tokens = {access_token:string;refresh_token?:string;expires_in:number; expires?:number};
+const accountingAPI='https://api.xero.com/api.xro/2.0/';
 const reference = (value: string | {id:string} | null) => typeof value === 'string' ? value : value?.id;
 export class Live implements Provider {
   stripe: Stripe;
   private refreshing = new Map<string, Promise<string>>();
+  private verified = new Map<string,string>();
+  private customToken?: Tokens;
+  get custom(){return this.config.XERO_AUTH_MODE==='custom';}
   constructor(private db: Store, private security: Security, private config: Record<string,string|undefined>) {
     if (!/^(sk|rk)_test_/.test(config.STRIPE_SECRET ?? '') || !config.STRIPE_PUBLISHABLE?.startsWith('pk_test_')) throw new Error('Stripe test keys required');
     this.stripe = new Stripe(config.STRIPE_SECRET!, {maxNetworkRetries:2,timeout:20000});
@@ -19,34 +23,62 @@ export class Live implements Provider {
     });
     if (!res.ok) throw new Error('Xero token exchange failed');
     const token = await res.json() as Tokens;
+    if(!token.access_token || !Number.isFinite(token.expires_in) || token.expires_in<=0)throw new Error('Invalid Xero token response');
     token.expires = Date.now() + token.expires_in * 1000;
     return token;
   }
   save(tenant: string, token: Tokens) {
     this.db.run('INSERT INTO oauth VALUES(?,?) ON CONFLICT(tenant) DO UPDATE SET encrypted=excluded.encrypted',tenant,this.security.encrypt(token));
   }
+  async confirmDemo(tenant:string,access:string){
+    const result=await fetch(accountingAPI+'Organisation',{
+      headers:{Authorization:'Bearer '+access,Accept:'application/json',...(!this.custom?{'Xero-Tenant-Id':tenant}:{})},
+      signal:AbortSignal.timeout(20000)
+    });
+    if(!result.ok)throw new Problem(503,'Unable to verify the configured Xero Demo Company.');
+    const {Organisations}=await result.json();
+    const org=Array.isArray(Organisations)&&Organisations.length===1?Organisations[0]:null;
+    const expected=this.config.XERO_ORGANISATION_ID??tenant;
+    if(org?.OrganisationID?.toLowerCase()!==expected.toLowerCase() || org.IsDemoCompany!==true || org.CountryCode!=='AU' || org.BaseCurrency!=='AUD')
+      throw new Problem(503,'The Xero connection must identify the configured Australian Demo Company.');
+    this.verified.set(tenant,access);
+  }
+  async checkDemo(tenant:string){await this.token(tenant);}
   private async token(tenant: string, rejected?:string) {
     const active = this.refreshing.get(tenant);
     if (active) return active;
-    const row = this.db.get('SELECT encrypted FROM oauth WHERE tenant=?',tenant);
-    if (!row) throw new Problem(503,'Xero needs to be connected.');
-    const token = this.security.decrypt<Tokens>(row.encrypted);
-    if (token.expires! > Date.now()+60000 && token.access_token !== rejected) return token.access_token;
-    const refresh = this.exchange({grant_type:'refresh_token',refresh_token:token.refresh_token}).then(result=>{
-      this.save(tenant,result); return result.access_token;
-    }).finally(()=>this.refreshing.delete(tenant));
+    const row = this.custom?null:this.db.get('SELECT encrypted FROM oauth WHERE tenant=?',tenant);
+    const token = this.custom?this.customToken:row?this.security.decrypt<Tokens>(row.encrypted):undefined;
+    const reusable=token && (token.expires??0)>Date.now()+60000 && token.access_token!==rejected;
+    if(reusable && this.verified.get(tenant)===token.access_token)return token.access_token;
+    const refresh=(async()=>{
+      let next:Tokens;
+      if(reusable)next=token;
+      else if(this.custom){
+        next=await this.exchange({grant_type:'client_credentials'});
+        this.customToken=next;
+      }else{
+        if(!token?.refresh_token)throw new Problem(503,'Xero needs to be connected.');
+        next=await this.exchange({grant_type:'refresh_token',refresh_token:token.refresh_token});
+        if(!next.refresh_token)throw new Error('Missing Xero refresh token');
+        this.save(tenant,next);
+      }
+      await this.confirmDemo(tenant,next.access_token);
+      return next.access_token;
+    })().finally(()=>this.refreshing.delete(tenant));
     this.refreshing.set(tenant,refresh);
     return refresh;
   }
   private async xero(tenant: string, path: string, method = 'GET', body?: unknown, key?: string) {
-    const request = (token:string) => fetch('https://api.xero.com/api.xro/2.0/'+path,{
-      method, headers:{Authorization:'Bearer '+token,'Xero-Tenant-Id':tenant,Accept:'application/json',
+    const request = (token:string) => fetch(accountingAPI+path,{
+      method, headers:{Authorization:'Bearer '+token,...(!this.custom?{'Xero-Tenant-Id':tenant}:{}),Accept:'application/json',
       'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})},
       body:body === undefined ? undefined : JSON.stringify(body), signal:AbortSignal.timeout(20000)
     });
     const token = await this.token(tenant);
     let res = await request(token);
     if (res.status === 401) res = await request(await this.token(tenant,token));
+    if(res.status===404)throw new Problem(404,'Xero record unavailable.');
     if (!res.ok) throw new Error('Xero API HTTP '+res.status);
     return res.json();
   }
@@ -55,15 +87,28 @@ export class Live implements Provider {
     if (!invoice || invoice.InvoiceID !== id) throw new Problem(404,'Invoice unavailable.');
     return this.normalize(tenant,invoice);
   }
+  async invoiceByNumber(tenant:string,number:string):Promise<Invoice>{
+    // A dot segment would be normalized by the URL parser.
+    const path=number==='.'||number==='..'?'Invoices?'+new URLSearchParams({InvoiceNumbers:number}):'Invoices/'+encodeURIComponent(number);
+    const {Invoices}=await this.xero(tenant,path);
+    const matches=Array.isArray(Invoices)?Invoices.filter(i=>i.InvoiceNumber===number && i.Type==='ACCREC'):[];
+    if(matches.length!==1)throw new Problem(404,'Invoice unavailable.');
+    return this.normalize(tenant,matches[0]);
+  }
   private normalize(tenant:string, invoice:any):Invoice {
     return {tenant,id:invoice.InvoiceID,number:invoice.InvoiceNumber,contact:invoice.Contact.ContactID,currency:invoice.CurrencyCode,
       amount:minorUnits(invoice.AmountDue),status:invoice.Status,type:invoice.Type,due:invoice.DueDateString?.slice(0,10) ?? '',
       issued:invoice.DateString?.slice(0,10),template:invoice.RepeatingInvoiceID,
       description:invoice.LineItems?.map((line:{Description?:string})=>line.Description).filter(Boolean).join(' · ').slice(0,500) || 'Xero invoice'};
   }
+  async contactEmail(tenant:string,contact:string):Promise<string|undefined>{
+    const {Contacts}=await this.xero(tenant,'Contacts/'+encodeURIComponent(contact));
+    const row=Array.isArray(Contacts)?Contacts.find(c=>c.ContactID===contact):undefined;
+    if(row?.ContactStatus!=='ACTIVE' || typeof row.EmailAddress!=='string')return;
+    return row.EmailAddress;
+  }
   async customer(key:string,tenant:string,contact:string) {
-    const {Contacts:[row]}=await this.xero(tenant,'Contacts/'+encodeURIComponent(contact));
-    return (await this.stripe.customers.create({email:row?.EmailAddress || undefined}, {idempotencyKey:key})).id;
+    return (await this.stripe.customers.create({email:await this.contactEmail(tenant,contact)}, {idempotencyKey:key})).id;
   }
   async detach(id:string) {
     const paymentMethod=await this.stripe.paymentMethods.retrieve(id);
@@ -119,7 +164,7 @@ export class Live implements Provider {
     const mandate = await this.stripe.mandates.retrieve(id);
     return !mandate.livemode && mandate.status==='active' && mandate.type==='multi_use' && reference(mandate.payment_method)===method;
   }
-  async reconcile(invoice:Invoice,id:string,amount:number,clearing:string) {
+  async reconcile(invoice:Invoice,id:string,amount:number,clearing:string,date:string) {
     const tag = 'Stripe '+id;
     const where = new URLSearchParams({where:'Reference=="'+tag+'"'});
     const {Payments} = await this.xero(invoice.tenant,'Payments?'+where);
@@ -132,7 +177,7 @@ export class Live implements Provider {
     eligible(invoice);
     if (invoice.amount<amount) throw new Error('Xero balance changed after capture. Manual reconciliation required.');
     const result = await this.xero(invoice.tenant,'Payments','PUT',{Invoice:{InvoiceID:invoice.id},Account:{Code:clearing},
-      Amount:amount/100,Reference:tag},id);
+      Date:date,Amount:amount/100,Reference:tag},id);
     const saved = result.Payments?.[0];
     if (!saved?.PaymentID || saved.HasValidationErrors) throw new Error('Xero rejected payment');
     return saved.PaymentID as string;

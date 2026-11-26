@@ -6,6 +6,9 @@ export function equals(a: string, b: string) {
 }
 export class Security {
   constructor(private key: Buffer) { if (key.length !== 32) throw new Error('PORTAL_KEY must decode to 32 bytes'); }
+  mac(purpose: string, value: string) {
+    return createHmac('sha256', this.key).update(purpose+':'+value).digest('base64url');
+  }
   sign(data: object) {
     const body = Buffer.from(JSON.stringify(data)).toString('base64url');
     return body + '.' + createHmac('sha256', this.key).update('session:' + body).digest('base64url');

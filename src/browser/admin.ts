@@ -1,5 +1,6 @@
 import {api,el,message,money} from './api.js';
 let token='';
+let xeroStatus:string|undefined;
 function button(text:string,run:()=>Promise<void>){
   const node=document.createElement('button');node.className='secondary';node.textContent=text;
   node.onclick=()=>void runAction(run);return node;
@@ -32,12 +33,15 @@ function table(title:string,rows:any[],columns:string[],actions?:(row:any)=>HTML
 async function dashboard(){
   const s=await api('admin/state',token);
   const simulation=s.mode==='Simulation';
-  el('seed').hidden=!simulation;el('connect').hidden=simulation;
+  el('seed').hidden=!simulation;el('link-form').hidden=!simulation;
+  el('connect').hidden=simulation||s.xeroAuth!=='code';el('verify-xero').hidden=simulation;
+  el('map-invoice-label').textContent=simulation?'Invoice ID':'Xero invoice number';
+  el('map-submit').textContent=simulation?'Save mapping and issue link':'Save mapping';
   el('controls').hidden=false;
   el('state').replaceChildren(
-    table('Connections',[s],['mode','xero','stripe']),
+    table('Connections',[{...s,xero:xeroStatus??s.xero}],['mode','xero','stripe']),
     table('Invoices',s.invoices,['number','id','agreement','cycle','amount','due','status'],row=>
-      row.type==='ACCREC'&&row.status==='AUTHORISED'&&row.currency==='AUD'&&row.amount>0?
+      simulation&&row.type==='ACCREC'&&row.status==='AUTHORISED'&&row.currency==='AUD'&&row.amount>0?
         [button('Open payment page',async()=>{
           const {link}=await api<{link:string}>('admin/link',token,{id:row.id});
           location.assign(link);
@@ -46,7 +50,7 @@ async function dashboard(){
     table('Payment attempts',s.attempts,['invoice','intent','state','method','amount','mode'],row=>simulation&&row.state==='processing'?
       [button('Simulate success',async()=>{await api('admin/settle',token,{id:row.intent});await dashboard();}),
        button('Simulate failure',async()=>{await api('admin/settle',token,{id:row.intent,fail:true});await dashboard();})]:[]),
-    table('Xero reconciliation',s.reconciliation,['attempt','xero_payment','state','updated']),
+    table('Xero reconciliation',s.reconciliation,['invoice_number','invoice_id','intent','amount','xero_payment','state','updated']),
     table('Background jobs',s.jobs,['id','kind','state','tries','error'],row=>row.state==='review'?
       [button('Retry job',async()=>{await api('admin/retry',token,{id:row.id});await dashboard();})]:[]),
     table('Webhook history',s.events,['source','id','payload','created']),table('Audit history',s.audit,['action','subject','created'])
@@ -59,6 +63,11 @@ el<HTMLFormElement>('login').onsubmit=event=>{
 el('refresh').onclick=()=>void runAction(dashboard);
 el('detect').onclick=()=>void runAction(async()=>{await api('admin/detect',token,{});await dashboard();});
 el('connect').onclick=()=>void runAction(async()=>{const {url}=await api('admin/connect',token,{});location.assign(url);});
+el('verify-xero').onclick=()=>void runAction(async()=>{
+  xeroStatus=undefined;
+  const {status}=await api<{status:string}>('admin/xero-check',token,{});
+  xeroStatus=status;await dashboard();
+});
 for(const [id,path] of [['seed','seed'],['link-form','link'],['map','map']]){
   const form=el<HTMLFormElement>(id);
   form.onsubmit=event=>{
@@ -68,9 +77,9 @@ for(const [id,path] of [['seed','seed'],['link-form','link'],['map','map']]){
     if(id==='map')fields.cap=Number(fields.cap);
     void runAction(async()=>{
       const response=await api('admin/'+path,token,fields);
-      el<HTMLAnchorElement>('link').href=response.link;
+      if(response.link)el<HTMLAnchorElement>('link').href=response.link;
       el('fixture').textContent=response.number??'';
-      el('link-result').hidden=false;await dashboard();
+      el('link-result').hidden=!response.link;await dashboard();
     });
   };
 }

@@ -28,7 +28,12 @@ export class Engine {
     const invoice=initial?await this.checked(id):await this.provider.invoice(this.tenant,id);
     if(!a || invoice.contact!==a.contact || invoice.type!=='ACCREC' || invoice.currency!=='AUD' ||
       !['AUTHORISED','PAID'].includes(invoice.status))throw new Problem(409,'Billing agreement unavailable.');
-    if(!a || cap!==a.cap || (initial && (invoice.amount>cap || invoice.amount!==expected)))throw new Problem(409,'Review the billing agreement and current balance.');
+    if(cap!==a.cap || (initial && (invoice.amount>cap || invoice.amount!==expected)))throw new Problem(409,'Review the billing agreement and current balance.');
+    if(this.provider.validateTemplate){
+      const template=this.db.get('SELECT id FROM templates WHERE agreement=?',a.id)?.id;
+      if(!template || invoice.template!==template || !await this.provider.validateTemplate(invoice,template))
+        throw new Problem(409,'The monthly Xero template no longer matches this billing agreement.');
+    }
     const customer=a.stripe_customer ?? await this.provider.customer('customer-'+this.tenant+'-'+invoice.contact,this.tenant,invoice.contact);
     const auth=randomUUID();
     this.db.transaction(()=>{
@@ -98,8 +103,8 @@ export class Engine {
       if(result.changes)this.db.audit('invoice matched by Xero template '+i.template,i.id);
     });
   }
-  scheduleScan(){
-    if(this.provider.discover)this.db.enqueue('scan-'+Math.floor(Date.now()/900000),'scan',{});
+  scheduleScan(force=false){
+    if(this.provider.discover)this.db.enqueue('scan-'+(force?randomUUID():Math.floor(Date.now()/900000)),'scan',{});
   }
   async initiate(id:string, auth?:string, initialAmount?:number, asOf=day(), expected?:number){
     let invoice=await this.checked(id);
@@ -111,7 +116,7 @@ export class Engine {
       (initialAmount===undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(invoice.due) || invoice.due>asOf))))return;
     if(a && this.provider.validateTemplate){
       const template=this.db.get('SELECT id FROM templates WHERE agreement=?',a.agreement)?.id;
-      if(template && (invoice.template!==template || !await this.provider.validateTemplate(invoice,template))){
+      if(!template || invoice.template!==template || !await this.provider.validateTemplate(invoice,template)){
         this.db.audit('Xero template or frequency changed',id);return;
       }
     }
@@ -164,7 +169,7 @@ export class Engine {
       return intent;
     }finally{this.creating.delete(p.id);}
   }
-  async sync(id:string){
+  async sync(id:string,successEvent=false){
     const p=await this.provider.payment(id);
     if(!p.attempt)return;
     const row=this.db.get('SELECT * FROM attempts WHERE id=?',p.attempt);
@@ -172,22 +177,24 @@ export class Engine {
       throw new Error('Payment identity or amount mismatch');
     }
     if(row.state==='reconciled'||row.state==='succeeded')return;
+    if(p.status==='succeeded' && !successEvent)return;
+    if(successEvent && p.status!=='succeeded')throw new Error('The Stripe success event is awaiting confirmation from the API.');
     const status=p.status==='requires_payment_method' && row.mode==='automatic'?'action_required':p.status;
     this.db.transaction(()=>{
       this.db.run('UPDATE attempts SET intent=?, state=? WHERE id=?',id,status,row.id);
       if(row.state!==status && ['requires_action','action_required','canceled'].includes(status))
         this.db.audit('payment '+status,row.id);
-      if(status==='succeeded')this.db.enqueue('reconcile-'+row.id,'reconcile',{id:row.id});
+      if(status==='succeeded')this.db.enqueue('reconcile-'+row.id,'reconcile',{id:row.id,date:day()});
     });
   }
-  async reconcile(id:string){
+  async reconcile(id:string,date=day()){
     const p=this.db.get('SELECT * FROM attempts WHERE id=?',id);
     if(!p || p.state!=='succeeded')return;
     const i=await this.provider.invoice(p.tenant,p.invoice);
     const ownership=this.db.get('SELECT contact FROM invoices WHERE tenant=? AND id=?',p.tenant,p.invoice);
     if(i.contact!==ownership?.contact || i.currency.toLowerCase()!==p.currency)throw new Error('Invoice ownership or currency changed');
     const {clearing_code}=this.db.get('SELECT clearing_code FROM organizations WHERE id=?',p.tenant);
-    const payment=await this.provider.reconcile(i,p.intent,p.amount,clearing_code);
+    const payment=await this.provider.reconcile(i,p.intent,p.amount,clearing_code,date);
     this.db.transaction(()=>{
       this.db.run('INSERT INTO reconciliation VALUES(?,?,?,?)',id,payment,'recorded',Date.now());
       this.db.run("UPDATE attempts SET state='reconciled' WHERE id=?",id);
@@ -227,10 +234,10 @@ export class Engine {
             for await(const invoice of this.provider.discover(this.tenant,contacts.map(c=>c.contact)))await this.discoverInvoice(invoice);
             this.detect();
           }
-          if(job.kind==='reconcile')await this.reconcile(p.id);
+          if(job.kind==='reconcile')await this.reconcile(p.id,p.date);
           if(job.kind==='event'){
             if(p.type==='xero.invoice') {await this.discoverInvoice(await this.provider.invoice(this.tenant,p.object));this.detect();}
-            else if(p.type.startsWith('payment_intent.'))await this.sync(p.object);
+            else if(p.type.startsWith('payment_intent.'))await this.sync(p.object,p.type==='payment_intent.succeeded');
             else if(p.type==='setup_intent.succeeded')await this.setupConfirmed(p.object);
             else if(p.type==='setup_intent.setup_failed')this.db.audit('payment method setup failed',p.object);
             else if(p.type==='mandate.updated'){

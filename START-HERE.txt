@@ -1,18 +1,13 @@
-LOCAL PAYMENT PORTAL SIMULATION
+NATIVE AUSTRALIAN XERO DEMO COMPANY
 
-Install Node.js 24 or newer. Open Terminal or PowerShell in this folder and run:
+Install Node.js 24 or newer. In this folder run npm ci.
+Copy .env.example to .env or use secure environment settings.
+Follow NATIVE-ACCEPTANCE.md to configure your Australian Xero Demo Company,
+Stripe test mode and the SMTP relay used for verification codes.
+Run npm start and open the URL printed in your terminal.
 
-  npm ci
-  npm run build
-  node start-demo.mjs
+Create contacts, invoices and repeating invoice templates in the Xero website.
+Enter a native invoice number and Xero contact email in the portal.
 
-Open http://127.0.0.1:3001/ in a browser on the same computer.
-Choose Load sample invoice. A fresh AUD 550 sample appears automatically.
-Choose Continue to payment and Confirm payment to finish the simulation.
-Keep the terminal open while using the site.
-
-For recurring payment demos, use the dashboard linked from the portal and
-unlock it with the local demo token printed in the terminal. See README.md.
-
-The launcher only accepts connections from your device. It uses simulated
-Stripe and Xero providers.
+The optional simulator uses separate local fixtures. Its launcher is
+node start-demo.mjs after npm run build. See README.md for details.

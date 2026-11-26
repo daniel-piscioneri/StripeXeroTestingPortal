@@ -2,21 +2,19 @@
 
 This isolated TypeScript application provides a customer portal and protected operator dashboard. Use `mock` for a local simulation and `live-test` for Stripe test mode paired with a dedicated Xero organization. The existing website was unavailable in the workspace. This implementation uses Express, plain CSS, TypeScript browser modules, the official Stripe SDK, Xero's JSON REST API and SQLite. Use one application process per database.
 
-## Start the local simulation
+## Start native testing
 
-For the quickest one-time payment demo, install Node.js 24 or newer and run `npm ci`, `npm run build`, and `node start-demo.mjs`. Open the address printed by the launcher (port 3001 by default) and select **Load sample invoice**. The button creates a fresh simulated invoice, grants access to that invoice and loads its AUD 550 balance. The launcher also prints the dashboard token for the recurring demos.
+Use a fresh database and `PORTAL_MODE=live-test`. The public portal starts with a Xero invoice number and contact email. Staff create and approve invoices and manage contact details directly in Xero. The dashboard maps existing Xero-generated repeating invoices to collection agreements.
 
-To configure the simulator manually, use the environment template instead:
+Install Node.js 24 or newer, run `npm ci`, and copy `.env.example` to `.env`. Set the environment values through your secret store or a private local file, then run `npm start`. Open the URL shown in the terminal. See [Native acceptance](NATIVE-ACCEPTANCE.md) for provider setup, monthly cycles and evidence.
 
-```bash
-npm ci
-cp .env.example .env
-chmod 600 .env
-```
+## Optional local simulation
 
-Set `PORTAL_KEY` and `ADMIN_TOKEN` in `.env` using the independent generators in the template. Run `npm start`. Visit [the operator dashboard](http://127.0.0.1:3000/admin) and enter the generated dashboard token. Run `npm run check`, `npm test`, and `npm run browser` for verification. Browser tests expect Chromium at `/usr/bin/chromium`. Set `CHROMIUM_PATH` to override.
+Run `npm ci`, `npm run build`, and `node start-demo.mjs`. Open the address printed by the launcher (port 3001 by default) and select **Load sample invoice**. The button loads an AUD 550 one-time sample. The launcher also prints the dashboard token for the simulation walkthrough below. It uses local simulated providers and serves only on loopback.
 
-## Demonstration
+Run `npm run check`, `npm test`, and `npm run browser` for automated code and regression tests. The browser tests expect Chromium at `/usr/bin/chromium`. Override it with `CHROMIUM_PATH`.
+
+## Simulation walkthrough
 
 1. Create **One-time card**, cycle 0. In the **Invoices** table, choose **Open payment page** on the invoice row. The signed link opens the portal with the matching invoice number filled in. Click **Look up**, choose one-time payment, continue and confirm. Return to the dashboard to see the attempt, simulated success event, Xero payment reference and zero balance.
 2. Create **Monthly card**, cycle 0. Open the link and look up the invoice. Select monthly card, authorize future debits and optionally select the separate current-invoice consent. Confirm. Create cycles 1 through 3 in order. The worker collects each covered and due invoice. Cycle 2 changes to AUD 650; the baseline is AUD 550.
@@ -33,13 +31,4 @@ Simulated references start with `mock_`. The application has no live Stripe cred
 - Use the test-card and bank details from Stripe's current test fixtures. Enter them only into Stripe Elements. Capture PaymentIntent, SetupIntent, mandate, event and Xero payment identifiers after successful tests. Keep test secrets and any PII out of the evidence report.
 - The Payment Element collects the DDR and service agreement. Bank payments stay pending until a verified success event. Revoking or switching away from BECS creates a persistent job to detach the old method. Stripe documents delayed confirmation, scheme notifications, payment limits and cancellation. Verify your account's eligible behavior in test mode. [Stripe Australian BECS documentation](https://docs.stripe.com/payments/au-becs-debit) [Stripe BECS setup and test fixtures](https://docs.stripe.com/payments/au-becs-debit/set-up-payment?payment-ui=elements)
 
-## Configure Xero external test mode
-
-1. Register an OAuth web app and add the exact redirect URI `PORTAL_ORIGIN/oauth/xero/callback`. Enable invoice, repeating-invoice and contact reads, payment writes and offline access. Connect only a dedicated demonstration organization and record its tenant ID.
-2. Configure a dedicated Stripe clearing account eligible to receive payments. Remove any other Stripe-to-Xero invoice payment writer for these invoices. Confirm this in the environment with `EXCLUSIVE_XERO_PAYMENT_WRITER=yes`. The app cannot guarantee deduplication against other integrations using unrelated references.
-3. Create an authorized monthly Xero repeating invoice template and a controlled test contact. Xero owns price, due date, currency, credits, GST and invoice generation. Map the first outstanding invoice's Xero GUID, agreement reference, issue month and approved consent cap via the dashboard. Where Xero sends `RepeatingInvoiceID`, the portal binds the actual template and checks monthly cadence at collection. Where it is absent, the operator verifies provenance and explicitly maps each invoice. The app does not infer agreement membership from contact alone.
-4. Register `/webhooks/xero` for invoice changes with the signing key. The worker also scans authorized invoices for mapped contacts and verifies the template relationship. Explicitly mapped invoices are rechecked on a schedule.
-5. Choose a separate database, set `PORTAL_MODE=live-test`, configure the two provider sets of credentials, and set `XERO_TEST_TENANT_CONFIRMED=yes`. Expose the application through a private HTTPS test host with webhook access. Select **Connect Xero** and complete the OAuth flow. Dashboard connection labels reflect credential configuration or stored authorization. Retrieved invoices and completed API operations verify connectivity.
-6. For accelerated acceptance, prepare three successive due-dated test invoices per recurring agreement in Xero. For Xero-created fixtures that lack template linkage, map them explicitly against an agreement established without a template link and record that fixture exception. Use **Detect eligible invoices** to run the worker. Separately validate webhook and polling discovery on an invoice generated by the actual Xero monthly template. [Xero invoices](https://developer.xero.com/documentation/api/accounting/invoices/) [Xero payments](https://developer.xero.com/documentation/api/accounting/payments/) [Xero OAuth scopes](https://developer.xero.com/documentation/guides/oauth2/scopes/)
-
-See [Architecture and operations](OPERATIONS.md) for state transitions, production prerequisites and rollback. See [Test execution and evidence](TEST-REPORT.md) for verified and pending scenarios.
+See [Native acceptance](NATIVE-ACCEPTANCE.md) for the Xero Custom Connection setup and the three real-provider acceptance flows. See [Architecture and operations](OPERATIONS.md) for state transitions and rollback. See [Test execution and evidence](TEST-REPORT.md) for verified and pending scenarios.

@@ -1,28 +1,26 @@
 # Test execution and evidence
 
-## Local verification
+## Automated verification
 
 | Command | Result | Scope |
 | --- | --- | --- |
-| `npm run check` | Passed | Strict TypeScript checks |
+| `npm run check` | Passed | TypeScript source and test checks |
 | `npm run build` | Passed | Browser module compilation |
-| `npm test` | 12 passed | Domain, SQLite engine and Stripe SDK signature tests |
-| `npm run browser` | Passed | Chromium portal, dashboard access and all three crossed application flows using simulated providers |
+| `npm test` | 18 passed | SQLite engine, Xero adapter, email verification and Stripe signature tests |
+| `npm run browser` | Passed | All three simulation payment flows and the native-mode verification browser test with stubbed Xero and email responses |
 
-Browser flow A verified invoice ownership and lookup, one-time payment, duplicate prevention, reconciliation and the change from AUD 550 outstanding to zero. Flow B verified consent, initial card payment and three subsequent cycle collections, including a change to AUD 650. Flow C verified separate BECS setup, initial and three subsequent debits, processing balances, settlement events and one simulated reconciliation per debit. Browser tests run at a 390-pixel viewport and use isolated disposable databases.
+The native-mode Chromium test runs the actual portal server. It verifies that the balance stays hidden before code redemption, the wrong email receives no code, the correct Xero email opens the exact invoice and balance, codes cannot be reused, and a verified session cannot access another invoice. It also verifies that native mode rejects fixture creation and operator access links, and that a same-contact invoice without a template cannot be mapped. The SMTP relay and Xero API in this automated test are intercepted locally.
 
-The automated engine suite covers malformed or ineligible invoices, signed link tampering and expiry, OAuth token encryption, raw Stripe signature checks, incorrect expected amounts, partial balances, atomic reservations, duplicate and out-of-order event handling, a Stripe timeout with an intent already created, a Xero reconciliation outage and retry, encrypted OAuth token rotation with a stubbed Xero response, SQLite close/reopen recovery of an interrupted reconciliation, failed bank debit, recurring cap and due date, cancelled mandate and authorization, replacement of an active method and exact template discovery. Browser access checks cover wrong invoice numbers, missing customer credentials, an invalid dashboard credential and a subsequent lookup of a paid invoice.
+The automated adapter tests cover the Custom Connection client-credentials grant, an incorrect organisation, a non-demo organisation, an incorrect region and the exact Xero payment payload. The engine tests cover changing balances, duplicate and out-of-order events, transient provider failures and interrupted reconciliation. The Chromium simulation scenarios cover a one-time card payment, and initial plus three subsequent monthly collections for each recurring method. They verify that simulated BECS processing leaves the invoice outstanding until success.
 
-## External evidence
+## Native provider acceptance
 
-**Pending.** Neither Stripe test credentials nor a Xero OAuth application, authorized demo tenant or clearing account were available. No external payment, mandate, authenticated Xero request or reconciliation took place. Simulated records cannot serve as processor or accounting evidence.
+**Blocked.** The workspace has no authorised Australian Demo Company app, Stripe test Sandbox credentials and webhook signing secret, or SMTP relay. No acceptance transaction or native Xero screenshot exists.
 
-| Flow | Stripe references | Xero invoice/payment references | Status |
-| --- | --- | --- | --- |
-| A — card | Pending | Pending | External verification blocked |
-| B — monthly card, initial plus cycles 1–3 | Pending | Pending | External verification blocked |
-| C — monthly BECS, initial plus cycles 1–3 | Pending | Pending | External verification blocked |
+| Flow | Stripe test evidence | Native Xero evidence |
+| --- | --- | --- |
+| One-time card | Pending | Pending |
+| Monthly card, initial and cycles 1–3 | Pending | Pending |
+| Monthly BECS, initial and cycles 1–3 | Pending | Pending |
 
-During external acceptance, record the environment, Xero tenant and invoice ID, pre-charge balance, event ID and delivery result, PaymentIntent ID, SetupIntent/mandate ID when applicable, Xero PaymentID, post-payment balance, cycle, and idempotency observation. Use controlled customer contact details and redact secrets and bank details.
-
-Provider-specific card declines, expired instruments, 3DS, BECS insufficient funds and returns, real webhook delivery and replays, OAuth refresh against Xero, distributed concurrency, crash/restart behavior with live providers, and refund and dispute accounting are still pending. For refunds and disputes the current implementation records review events, with manual accounting.
+Use [the native acceptance runbook](NATIVE-ACCEPTANCE.md) to capture each Stripe test event, Xero invoice and payment ID, and the before and after balances visible in the native Xero interface. Live BECS mandates, Stripe declines, card authentication, expired payment methods, refund and dispute accounting, and Xero webhook delivery also remain pending.

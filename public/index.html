@@ -8,7 +8,21 @@
 <section class="panel" aria-labelledby="payment-heading">
 <h2 id="payment-heading">Payment details</h2>
 <p id="sample-actions" hidden><button type="button" id="sample" class="secondary">Load sample invoice</button></p>
-<form id="lookup"><label for="number">Invoice number</label><div class="group"><input id="number" name="number" maxlength="100" autocomplete="off" placeholder="e.g. INV-0100" required><button class="secondary" id="lookup-button" disabled>Look up</button></div><p id="invoice-hint" class="hint">Use the invoice access link provided to you.</p></form>
+<form id="lookup">
+  <label for="number">Invoice number</label>
+  <div class="group"><input id="number" name="number" maxlength="255" autocomplete="off" placeholder="e.g. INV-0100" required><button class="secondary" id="lookup-button" disabled>Look up</button></div>
+  <div id="email-fields" hidden>
+    <label for="invoice-email">Xero contact email</label>
+    <input type="email" id="invoice-email" maxlength="254" autocomplete="email">
+    <button class="primary" id="send-code">Send verification code</button>
+  </div>
+  <p id="invoice-hint" class="hint">Use the invoice access link provided to you.</p>
+</form>
+<form id="verification" hidden>
+  <label for="verification-code">Verification code</label>
+  <div class="group"><input id="verification-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required><button class="primary" id="verify-code">Verify email</button></div>
+</form>
+<button type="button" id="different-invoice" class="secondary" hidden>Verify another invoice</button>
 <form id="payment" hidden>
 <fieldset><legend>How would you like to pay?</legend>
 <label class="choice"><input type="radio" name="frequency" value="once" checked><span>Make a one-time payment<small>Pay the current balance by card.</small></span></label>

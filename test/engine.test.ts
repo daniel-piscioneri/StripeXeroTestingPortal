@@ -188,6 +188,7 @@ test('Xero adapter refreshes an expired OAuth token and rotates encrypted storag
       return Response.json({access_token:'valid',refresh_token:'rotated',expires_in:3600});
     }
     assert.equal((init.headers as Record<string,string>).Authorization,'Bearer valid');
+    if(path.endsWith('/Organisation'))return Response.json({Organisations:[{OrganisationID:'tenant',IsDemoCompany:true,CountryCode:'AU',BaseCurrency:'AUD'}]});
     return Response.json({Invoices:[{InvoiceID:'invoice',InvoiceNumber:'INV-100',Contact:{ContactID:'contact'},CurrencyCode:'AUD',
       AmountDue:550,Status:'AUTHORISED',Type:'ACCREC',DueDateString:'2026-11-06',DateString:'2026-11-01'}]});
   });
@@ -209,7 +210,7 @@ test('reopening the SQLite database recovers an interrupted reconciliation job',
     engine.register(invoice);
     const intent=(await engine.initiate(invoice.id))!;
     mock.put(intent.id,{...intent,status:'succeeded'});
-    await engine.sync(intent.id);
+    await engine.sync(intent.id,true);
     db.run("UPDATE jobs SET state='running' WHERE kind='reconcile'");
     db.db.close();
     db=new Store(path);mock=new Mock(db);engine=new Engine(db,mock,'tenant');
@@ -221,4 +222,17 @@ test('reopening the SQLite database recovers an interrupted reconciliation job',
     db.db.close();
     rmSync(directory,{recursive:true,force:true});
   }
+});
+
+test('only the verified success event may enqueue reconciliation, even if an older event sees a settled intent',async()=>{
+  const {db,mock,engine,invoice}=fixture();
+  const i=invoice(0);
+  const p=(await engine.initiate(i.id))!;
+  mock.put(p.id,{...p,status:'succeeded'});
+  engine.event('simulation','older-processing',{type:'payment_intent.processing',object:p.id});
+  await engine.work();
+  assert.equal(db.get('SELECT * FROM reconciliation'),undefined);
+  engine.event('simulation','actual-success',{type:'payment_intent.succeeded',object:p.id});
+  await engine.work();
+  assert.equal(db.get('SELECT state FROM reconciliation').state,'recorded');
 });

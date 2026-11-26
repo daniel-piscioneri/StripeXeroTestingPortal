@@ -28,6 +28,8 @@ button:disabled{opacity:.55;cursor:wait}
 .secondary{background:#fff;color:var(--green);border-color:#aebfba}
 .group,.actions{display:flex;gap:8px;margin-top:6px}.actions{flex-wrap:wrap}
 .group button{white-space:nowrap}
+#email-fields,#verification,#different-invoice{margin-top:14px}
+#send-code{margin-top:12px}
 .choice,.check{display:flex;align-items:flex-start;gap:10px}
 .choice{border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:8px}
 .choice:has(input:checked){border-color:var(--green);background:#f1faf6}

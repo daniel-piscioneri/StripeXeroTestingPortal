@@ -23,7 +23,7 @@ export interface Provider {
   detach?(id: string): Promise<void>;
   validateTemplate?(invoice: Invoice, template: string): Promise<boolean>;
   discover?(tenant: string, contacts: string[]): AsyncIterable<Invoice>;
-  reconcile(invoice: Invoice, id: string, amount: number, clearing: string): Promise<string>;
+  reconcile(invoice: Invoice, id: string, amount: number, clearing: string, date: string): Promise<string>;
 }
 export class Problem extends Error {
   constructor(public status: number, message: string) { super(message); }

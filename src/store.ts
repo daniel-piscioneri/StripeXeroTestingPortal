@@ -5,7 +5,8 @@ export class Store {
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000');
-    this.db.exec(readFileSync(new URL('../migrations/001.sql', import.meta.url), 'utf8'));
+    for(const migration of ['001.sql','002.sql'])
+      this.db.exec(readFileSync(new URL('../migrations/'+migration, import.meta.url), 'utf8'));
   }
   get(sql: string, ...args: (string | number | null)[]): any { return this.db.prepare(sql).get(...args); }
   all(sql: string, ...args: (string | number | null)[]): any[] { return this.db.prepare(sql).all(...args); }
