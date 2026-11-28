@@ -1,7 +1,7 @@
 export type Method = 'card' | 'au_becs_debit';
 export interface Invoice {
   id: string; number: string; tenant: string; contact: string; currency: string;
-  amount: number; status: string; type: string; due: string; description: string; issued?: string; template?: string;
+  amount: number; status: string; type: string; due: string; description: string; reference?: string; issued?: string; template?: string;
 }
 export interface Intent {
   id: string; status: string; secret?: string | null; amount: number; currency: string;

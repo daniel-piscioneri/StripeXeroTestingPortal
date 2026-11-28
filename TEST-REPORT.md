@@ -6,10 +6,12 @@
 | --- | --- | --- |
 | `npm run check` | Passed | TypeScript source and test checks |
 | `npm run build` | Passed | Browser module compilation |
-| `npm test` | 19 passed | SQLite engine, Xero adapter, email verification and Stripe signature tests |
+| `npm test` | 21 passed | SQLite engine, Xero adapter, email verification and Stripe signature tests |
 | `npm run browser` | Passed | All three simulation payment flows and the native-mode invoice-to-payment browser test with isolated provider fixtures |
 
 The native-mode Chromium test runs the actual portal server. It verifies that the balance stays hidden before code redemption, the wrong email receives no code, the correct Xero email opens the exact invoice and balance, codes cannot be reused, and a verified session cannot access another invoice. It also verifies that native mode rejects fixture creation and operator access links, and that a same-contact invoice without a template cannot be mapped. The native-mode test checks an invoice by number from the protected dashboard, then verifies that the ordinary invoice is still absent from the local invoice table. The customer opens the portal without a link, authenticates by email, and confirms a one-time payment on the original invoice. The fixture balance stays outstanding after browser confirmation. Two deliveries of the same test-signed success event produce one Xero payment entry and a zero balance. Stripe, the Xero API and email delivery are simulated for this automated test.
+
+The browser test also verifies automatic routing using a separate, previously unmapped fixture invoice with a monthly template and a customer reference. Opening it creates no Stripe payment. It tests rejection of the one-off endpoint, explicit BECS consent, and the active-authorisation screen after a signed setup event. Engine tests cover duplicate lookups, preserved agreement limits, conflicting cycles, unsupported templates and deliberate recovery by card.
 
 The automated adapter tests cover the Custom Connection client-credentials grant, an incorrect organisation, a non-demo organisation, an incorrect region and the exact Xero payment payload. The engine tests cover changing balances, duplicate and out-of-order events, transient provider failures and interrupted reconciliation. The Chromium simulation scenarios cover a one-time card payment, and initial plus three subsequent monthly collections for each recurring method. They verify that simulated BECS processing leaves the invoice outstanding until success.
 

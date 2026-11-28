@@ -91,7 +91,7 @@ try{
   for(const method of ['card','au_becs_debit']){
     const f=await api('admin/seed',{method,cycle:0});
     await lookup(payer,f);
-    await payer.getByRole('radio',{name:/Set up monthly/}).check();
+    await payer.getByRole('heading',{name:'Monthly recurring payments'}).waitFor();
     await payer.getByRole('radio',{name:method==='card'?'Credit or debit card':'Australian BECS Direct Debit'}).check();
     await payer.getByLabel('I authorize monthly collections.').check();
     await payer.getByLabel('Also collect the current invoice balance.').check();

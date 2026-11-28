@@ -115,7 +115,7 @@ export class Live implements Provider {
   private normalize(tenant:string, invoice:any):Invoice {
     return {tenant,id:invoice.InvoiceID,number:invoice.InvoiceNumber,contact:invoice.Contact.ContactID,currency:invoice.CurrencyCode,
       amount:minorUnits(invoice.AmountDue),status:invoice.Status,type:invoice.Type,due:invoice.DueDateString?.slice(0,10) ?? '',
-      issued:invoice.DateString?.slice(0,10),template:invoice.RepeatingInvoiceID,
+      reference:invoice.Reference,issued:invoice.DateString?.slice(0,10),template:invoice.RepeatingInvoiceID,
       description:invoice.LineItems?.map((line:{Description?:string})=>line.Description).filter(Boolean).join(' · ').slice(0,500) || 'Xero invoice'};
   }
   async contactEmail(tenant:string,contact:string):Promise<string|undefined>{

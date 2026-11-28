@@ -10,7 +10,7 @@ const repeating='10000000-0000-0000-0000-000000000003';
 const billingEmail='xero-demo@example.com';
 const invoices=[
   {InvoiceID:'10000000-0000-0000-0000-000000000004',InvoiceNumber:'XERO-NATIVE-100'},
-  {InvoiceID:'10000000-0000-0000-0000-000000000005',InvoiceNumber:'XERO-NATIVE-101',RepeatingInvoiceID:repeating}
+  {InvoiceID:'10000000-0000-0000-0000-000000000005',InvoiceNumber:'XERO-REPEAT 1049',Reference:'fixture-monthly-reference',RepeatingInvoiceID:repeating}
 ].map(item=>({...item,Type:'ACCREC',Status:'AUTHORISED',CurrencyCode:'AUD',AmountDue:641.37,DateString:'2026-11-10',
   DueDateString:'2026-11-26',Contact:{ContactID:contact},LineItems:[{Description:'Xero contract services'}]}));
 
@@ -27,6 +27,16 @@ Stripe.resources.PaymentIntents.prototype.retrieve=async function(id){
   if(existsSync(process.env.FIXTURE_CONFIRMED))Object.assign(intent,{status:'succeeded',amount_received:intent.amount});
   return intent;
 };
+
+let setup;
+Stripe.resources.Customers.prototype.create=async()=>({id:'cus_fixture'});
+Stripe.resources.SetupIntents.prototype.create=async function(params){
+  assert.deepEqual(params.payment_method_types,['au_becs_debit']);
+  setup={...params,id:'seti_fixture',client_secret:'seti_fixture_secret_test',livemode:false,status:'requires_payment_method'};
+  return setup;
+};
+Stripe.resources.SetupIntents.prototype.retrieve=async()=>({...setup,status:'succeeded',payment_method:'pm_fixture',mandate:'mandate_fixture'});
+Stripe.resources.Mandates.prototype.retrieve=async()=>({livemode:false,status:'active',type:'multi_use',payment_method:'pm_fixture'});
 
 globalThis.fetch=async (input,init)=>{
   const url=new URL(input);

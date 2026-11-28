@@ -47,16 +47,13 @@ try{
   const readOnly=await post('admin/xero-invoice',{number:unrelated.id},admin);
   assert.equal(readOnly.status,200);
   assert.deepEqual(await readOnly.json(),{number:unrelated.id,status:'AUTHORISED',currency:'AUD',amount:64137,
-    due:'2026-11-26',hasContactEmail:true});
+    due:'2026-11-26',hasContactEmail:true,billingType:'one-time'});
   assert.equal((await post('admin/map',unrelated,admin)).status,409);
-  const mapping=await post('admin/map',{...unrelated,id:'XERO-NATIVE-101'},admin);
-  assert.equal(mapping.status,200);
-  assert.equal((await mapping.json()).template,'10000000-0000-0000-0000-000000000003');
   const before=await (await fetch(origin+'/api/admin/state',{headers:{Authorization:'Bearer '+admin}})).json();
   assert.ok(!before.invoices.some((invoice:{number:string})=>invoice.number===unrelated.id));
   assert.equal((await post('admin/link',{id:'10000000-0000-0000-0000-000000000005'},admin)).status,404);
   assert.equal((await post('admin/seed',{method:'once',cycle:0},admin)).status,404);
-  assert.equal((await post('lookup',{number:'XERO-NATIVE-101'})).status,403);
+  assert.equal((await post('lookup',{number:'XERO-REPEAT 1049'})).status,403);
 
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH??'/usr/bin/chromium',args:['--no-sandbox','--disable-dev-shm-usage']});
   const page=await browser.newPage({viewport:{width:390,height:844}});
@@ -94,15 +91,15 @@ try{
   await page.locator('#invoice').getByText('XERO-NATIVE-100',{exact:true}).waitFor();
   await page.locator('#amount').getByText(/AUD\s*641\.37/).waitFor();
   assert.equal((await post('verification/confirm',{challenge,code:email.code})).status,401);
-  assert.equal((await post('lookup',{number:'XERO-NATIVE-101'},token)).status,404);
-  await page.getByRole('radio',{name:/Set up monthly/}).check();
-  await page.getByRole('radio',{name:'Australian BECS Direct Debit'}).waitFor();
-  await page.getByRole('radio',{name:'Credit or debit card'}).waitFor();
+  assert.equal((await post('lookup',{number:'XERO-REPEAT 1049'},token)).status,404);
+  await page.getByRole('heading',{name:'One-time card payment'}).waitFor();
+  assert.ok(!await page.locator('#methods').isVisible());
+  assert.equal((await post('setup',{method:'card',consent:true,initial:false,cap:64137},token)).status,409);
   await page.reload();
   await page.locator('#amount').getByText(/AUD\s*641\.37/).waitFor();
   // Browser and provider doubles keep this test isolated from Stripe and the Xero website.
   await page.route('https://js.stripe.com/v3/',route=>route.fulfill({contentType:'application/javascript',body:
-    "window.Stripe=()=>({elements:()=>({create:()=>({mount(){},destroy(){}}),submit:async()=>({})}),confirmPayment:async()=>({})});"}));
+    "window.Stripe=()=>({elements:()=>({create:()=>({mount(){},destroy(){}}),submit:async()=>({})}),confirmPayment:async()=>({}),confirmSetup:async()=>({})});"}));
   await page.getByRole('button',{name:'Continue to payment'}).click();
   await page.getByRole('button',{name:'Confirm payment'}).click();
   await page.getByText(/Payment submitted/).waitFor();
@@ -122,6 +119,41 @@ try{
   await page.getByRole('button',{name:'Verify another invoice'}).click();
   await page.getByRole('button',{name:'Send verification code'}).waitFor();
   assert.ok(!await page.locator('#summary').isVisible());
+  await page.getByLabel('Invoice number',{exact:true}).fill('XERO-REPEAT 1049');
+  await page.getByLabel('Xero contact email').fill(email.address);
+  await page.getByRole('button',{name:'Send verification code'}).click();
+  const nextCode=await waitFor(async()=>{
+    const messages=(await readFile(mailbox,'utf8')).trim().split('\n');
+    return messages.length===2?JSON.parse(messages[1]).code:undefined;
+  });
+  await page.getByLabel('Verification code',{exact:true}).fill(nextCode);
+  const nextRedemption=page.waitForResponse(r=>r.url().endsWith('/verification/confirm')&&r.status()===200);
+  await page.getByRole('button',{name:'Verify email'}).click();
+  const monthlyToken=(await (await nextRedemption).json()).token;
+  await page.getByRole('heading',{name:'Monthly recurring payments'}).waitFor();
+  await page.getByText('fixture-monthly-reference',{exact:true}).waitFor();
+  assert.ok(!await page.getByLabel('I authorize monthly collections.').isChecked());
+  assert.equal((await post('pay',{amount:64137},monthlyToken)).status,409);
+  assert.equal((await post('setup',{method:'card',cap:64137,initial:false,consent:false},monthlyToken)).status,400);
+  await page.getByRole('radio',{name:'Australian BECS Direct Debit'}).check();
+  await page.getByLabel('I authorize monthly collections.').check();
+  await page.getByRole('button',{name:'Continue to authorization'}).click();
+  await page.getByRole('button',{name:'Confirm authorization'}).click();
+  await page.getByText(/Authorization submitted/).waitFor();
+  const setupEvent=JSON.stringify({id:'evt_fixture_setup',type:'setup_intent.succeeded',livemode:false,data:{object:{id:'seti_fixture'}}});
+  const setupHeaders={'Content-Type':'application/json','Stripe-Signature':Stripe.webhooks.generateTestHeaderString({payload:setupEvent,secret:'whsec_fixture'})};
+  assert.equal((await fetch(origin+'/webhooks/stripe',{method:'POST',headers:setupHeaders,body:setupEvent})).status,200);
+  await waitFor(async()=>{
+    const status=await (await fetch(origin+'/api/status',{headers:{Authorization:'Bearer '+monthlyToken}})).json();
+    return status.authorization?.state==='active'?true:undefined;
+  });
+  await page.reload();
+  await page.getByText('Monthly authorization active.').waitFor();
+  assert.ok(!await page.getByRole('button',{name:'Continue to authorization'}).isVisible());
+  const final=await (await fetch(origin+'/api/admin/state',{headers:{Authorization:'Bearer '+admin}})).json();
+  assert.equal(final.authorizations.length,1);
+  assert.equal(final.attempts.length,1); // Only the one-off was explicitly paid.
+  console.log('PASS automatic one-time and monthly checkout routing without an operator mapping');
   console.log('PASS native-mode email verification, exact Xero lookup, payment confirmation and signed webhook reconciliation with stubbed providers');
 }finally{
   await browser?.close();

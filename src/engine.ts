@@ -23,6 +23,71 @@ export class Engine {
     return this.db.get(`SELECT a.*,i.cycle,c.stripe_customer FROM invoices i JOIN agreements a ON a.id=i.agreement
       JOIN contacts c ON c.tenant=a.tenant AND c.id=a.contact WHERE i.tenant=? AND i.id=? AND a.tenant=i.tenant AND a.contact=i.contact`,this.tenant,id);
   }
+  async billingType(i:Invoice):Promise<'one-time'|'monthly'|'review'> {
+    const mapped=!!this.agreement(i.id);
+    if(!this.provider.validateTemplate)return mapped?'monthly':'one-time';
+    if(!i.template)return mapped?'review':'one-time';
+    if(!i.issued || !/^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(i.issued))return 'review';
+    try{
+      return await this.provider.validateTemplate(i,i.template)?'monthly':'review';
+    }catch(error){
+      if(error instanceof Problem && error.status===404)return 'review';
+      throw error;
+    }
+  }
+  async resolveBilling(i:Invoice) {
+    const kind=await this.billingType(i);
+    if(kind==='one-time')return undefined;
+    const review='The repeating invoice needs review. Ask your billing team to check its monthly template and agreement in Xero.';
+    if(kind==='review')throw new Problem(409,review);
+    const known=this.agreement(i.id);
+    if(!i.template || !i.issued)return known; // Simulator fixtures use explicit agreement mappings.
+    const cycle=i.issued.slice(0,7);
+    const bound=this.db.get('SELECT a.* FROM templates t JOIN agreements a ON a.id=t.agreement WHERE t.tenant=? AND t.id=?',
+      i.tenant,i.template);
+    if(known && (bound?.id!==known.id || known.cycle!==cycle))throw new Problem(409,review);
+    if(bound && bound.contact!==i.contact)throw new Problem(409,review);
+    if(!known){
+      // A link identifies the series. Only a separately confirmed SetupIntent grants collection authority.
+      this.mapAgreement(i,bound?.id??randomUUID(),cycle,bound?.cap??eligible(i).amount);
+    }
+    return this.agreement(i.id);
+  }
+  cardCheckout(i:Invoice):boolean {
+    const agreement=this.agreement(i.id);
+    if(!i.template && !agreement)return true;
+    const attempt=this.db.get('SELECT mode,state FROM attempts WHERE tenant=? AND invoice=? ORDER BY created DESC,rowid DESC LIMIT 1',i.tenant,i.id);
+    if(attempt?.mode==='interactive')return ['reserved','awaiting','requires_payment_method','requires_action','failed','canceled'].includes(attempt.state);
+    if(attempt)return attempt.mode==='automatic' && attempt.state==='canceled';
+    if(!agreement)return false;
+    // An active mandate covers later months. Allow deliberate card payment for an earlier or excluded starting invoice.
+    const active=this.db.get("SELECT id,starts FROM authorizations WHERE agreement=? AND state='active'",agreement.id);
+    return !!active && agreement.cycle<=active.starts &&
+      !this.db.get("SELECT 1 FROM audit WHERE action LIKE 'initial consent %' AND subject=?",active.id+'/'+i.id);
+  }
+  mapAgreement(i:Invoice,agreement:string,cycle:string,cap:number){
+    const {id,template,tenant}=i;
+    this.register(i);
+    this.db.transaction(()=>{
+      this.db.run('INSERT OR IGNORE INTO agreements VALUES(?,?,?,?)',agreement,tenant,i.contact,cap);
+      const a=this.db.get('SELECT * FROM agreements WHERE id=?',agreement);
+      const current=this.db.get('SELECT agreement,cycle,contact FROM invoices WHERE tenant=? AND id=?',tenant,id);
+      const occupied=this.db.get('SELECT id FROM invoices WHERE agreement=? AND cycle=?',agreement,cycle);
+      if(a.tenant!==tenant || a.contact!==i.contact || a.cap!==cap || current.contact!==i.contact ||
+        (current.agreement && (current.agreement!==agreement || current.cycle!==cycle)) || (occupied && occupied.id!==id))throw new Problem(409,'Mapping conflicts with an existing record.');
+      const bound=this.db.get('SELECT id FROM templates WHERE agreement=?',agreement);
+      if(bound && template!==bound.id)throw new Problem(409,'Invoice does not belong to the linked repeating template.');
+      if(template){
+        const other=this.db.get('SELECT agreement FROM templates WHERE tenant=? AND id=?',tenant,template);
+        if(other && other.agreement!==agreement)throw new Problem(409,'Template already belongs to another agreement.');
+        this.db.run('INSERT OR IGNORE INTO templates VALUES(?,?,?)',tenant,template,agreement);
+      }
+      if(!current.agreement || current.cycle!==cycle){
+        this.db.run('UPDATE invoices SET agreement=?,cycle=? WHERE tenant=? AND id=?',agreement,cycle,tenant,id);
+        this.db.audit('invoice mapped '+agreement+' '+cycle+(template?' template '+template:''),id);
+      }
+    });
+  }
   async beginSetup(id:string,method:Method, cap:number, initial:boolean, expected?:number){
     const a=this.agreement(id);
     const invoice=initial?await this.checked(id):await this.provider.invoice(this.tenant,id);
@@ -31,7 +96,7 @@ export class Engine {
     if(cap!==a.cap || (initial && (invoice.amount>cap || invoice.amount!==expected)))throw new Problem(409,'Review the billing agreement and current balance.');
     if(this.provider.validateTemplate){
       const template=this.db.get('SELECT id FROM templates WHERE agreement=?',a.id)?.id;
-      if(!template || invoice.template!==template || !await this.provider.validateTemplate(invoice,template))
+      if(!template || invoice.template!==template || a.cycle!==invoice.issued?.slice(0,7) || !await this.provider.validateTemplate(invoice,template))
         throw new Problem(409,'The monthly Xero template no longer matches this billing agreement.');
     }
     const customer=a.stripe_customer ?? await this.provider.customer('customer-'+this.tenant+'-'+invoice.contact,this.tenant,invoice.contact);
@@ -114,8 +179,8 @@ export class Engine {
     if(auth && (!a || a.state!=='active' || !mapping || mapping.id!==a.agreement || mapping.cycle<a.starts || (initialAmount===undefined && mapping.cycle===a.starts) ||
       invoice.amount>Math.min(mapping.cap,a.cap) || (initialAmount!==undefined && invoice.amount!==initialAmount) ||
       (initialAmount===undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(invoice.due) || invoice.due>asOf))))return;
+    const template=a && this.provider.validateTemplate?this.db.get('SELECT id FROM templates WHERE agreement=?',a.agreement)?.id:undefined;
     if(a && this.provider.validateTemplate){
-      const template=this.db.get('SELECT id FROM templates WHERE agreement=?',a.agreement)?.id;
       if(!template || invoice.template!==template || !await this.provider.validateTemplate(invoice,template)){
         this.db.audit('Xero template or frequency changed',id);return;
       }
@@ -127,13 +192,16 @@ export class Engine {
     }
     if(a){
       invoice=await this.checked(id);
-      if(invoice.amount>Math.min(mapping.cap,a.cap) ||
+      if((this.provider.validateTemplate && (invoice.template!==template || mapping.cycle!==invoice.issued?.slice(0,7))) ||
+        invoice.amount>Math.min(mapping.cap,a.cap) ||
         (initialAmount!==undefined && invoice.amount!==initialAmount) ||
         (initialAmount===undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(invoice.due) || invoice.due>asOf))) {
         this.db.audit('invoice changed before automatic collection',id);
         return;
       }
     }
+    if(!auth && (!this.cardCheckout(invoice) || (await this.billingType(invoice))==='review'))
+      throw new Problem(409,'This invoice follows a recurring agreement. Look it up again for monthly payment options.');
     const mode=auth?'automatic':'interactive';
     const p=this.db.transaction(()=>{
       const existing=this.db.get("SELECT * FROM attempts WHERE tenant=? AND invoice=? AND state NOT IN ('failed','canceled')",this.tenant,id);

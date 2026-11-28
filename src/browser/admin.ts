@@ -67,10 +67,13 @@ el<HTMLFormElement>('xero-lookup').onsubmit=event=>{
   const result=el('xero-result');
   result.textContent='';
   void runAction(async()=>{
-    const invoice=await api<{number:string;status:string;currency:string;amount:number;due:string;hasContactEmail:boolean}>(
+    const invoice=await api<{number:string;status:string;currency:string;amount:number;due:string;hasContactEmail:boolean;
+      reference?:string;billingType:'one-time'|'monthly'|'review'}>(
       'admin/xero-invoice',token,{number:el<HTMLInputElement>('xero-number').value});
     const balance=new Intl.NumberFormat('en-AU',{style:'currency',currency:invoice.currency,currencyDisplay:'code'}).format(invoice.amount/100);
-    result.textContent=[invoice.number,invoice.status,balance+' outstanding',invoice.due?'Due '+invoice.due:'',
+    const billingLabel={'one-time':'One-time card payment',monthly:'Monthly recurring payments',review:'Repeating template needs review'};
+    result.textContent=[invoice.number,invoice.status,balance+' outstanding',billingLabel[invoice.billingType],
+      invoice.reference?'Reference '+invoice.reference:'',invoice.due?'Due '+invoice.due:'',
       invoice.hasContactEmail?'Contact email on file.':'Add a primary email to the active contact in Xero.'].filter(Boolean).join(' · ');
   });
 };

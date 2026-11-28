@@ -1,5 +1,5 @@
 import {api,el,message,money} from './api.js';
-type Invoice={number:string;amount:number;due:string;description:string;agreement:{cap:number;cycle:string}|null};
+type Invoice={number:string;amount:number;due:string;description:string;reference?:string;checkout:'card'|'monthly'|'managed';canPaySeparately?:boolean;agreement:{cap:number;cycle:string}|null};
 type StripeElements={create(type:string):{mount(id:string):void};submit():Promise<{error?:{message:string}}>};
 type StripeClient={elements(options:{clientSecret:string}):StripeElements;confirmPayment(options:object):Promise<{error?:{message:string}}>;confirmSetup(options:object):Promise<{error?:{message:string}}>;handleNextAction(options:object):Promise<{error?:{message:string}}>};
 window.addEventListener('hashchange',()=>{if(location.hash)location.reload();});
@@ -32,7 +32,9 @@ let elements:StripeElements|undefined;
 let activeSecret='';
 let timer:number|undefined;
 let busy=false;
+let checkout:'card'|'monthly'|'managed'='card';
 let managing=false;
+let activeAuthorization=false;
 let canReplace=false;
 let latestAgreement:Invoice|undefined;
 function clearComponent(){
@@ -41,11 +43,13 @@ function clearComponent(){
   el('element').replaceChildren();el('element').hidden=true;el('mock-details').hidden=true;
 }
 function clearInvoice(){
-  clearComponent();form.hidden=true;invoice=undefined;
+  clearComponent();form.hidden=true;invoice=undefined;el('separate-card').hidden=true;
   el('summary').hidden=true;el('empty').hidden=false;el('amount').textContent='—';
 }
-function showSummary(details:Pick<Invoice,'number'|'due'|'description'|'amount'>){
+function showSummary(details:Pick<Invoice,'number'|'due'|'description'|'amount'|'reference'>){
   el('invoice').textContent=details.number;el('due').textContent=details.due||'Not specified';
+  el('reference').textContent=details.reference??'';
+  el('reference').hidden=el('reference-label').hidden=!details.reference;
   el('description').textContent=details.description;el('amount').textContent=money(details.amount);
   el('empty').hidden=true;el('summary').hidden=false;
 }
@@ -62,14 +66,15 @@ function showVerification(verified:boolean){
   el('different-invoice').hidden=!verified;
 }
 let mounted:{mount(id:string):void;destroy?:()=>void}|undefined;
-function frequency(){return new FormData(form).get('frequency');}
 function change(){
   clearComponent();
-  const recurring=frequency()==='monthly';
+  const recurring=checkout==='monthly';
+  el('checkout-heading').textContent=recurring?'Monthly recurring payments':'One-time card payment';
   el('methods').hidden=!recurring;el('consents').hidden=!recurring;
   el<HTMLInputElement>('initial').parentElement!.hidden=managing;
   submit.textContent=recurring?'Continue to authorization':'Continue to payment';
   submit.disabled=recurring&&!invoice?.agreement;
+  form.hidden=checkout==='managed';
   if(recurring&&!invoice?.agreement)message('message','This invoice has no eligible recurring billing agreement.',true);
   else message('message','');
 }
@@ -87,11 +92,18 @@ async function status(prefill=false){
     if(invoice)el('amount').textContent=money(s.amount);
     const descriptions:Record<string,string>={reconciled:'Payment confirmed and recorded in Xero.',succeeded:'Payment confirmed. Xero reconciliation is pending.',processing:'Payment is processing. Bank confirmation is pending.',requires_action:'Payment requires authentication.',action_required:'Payment needs attention.',canceled:'Payment canceled.'};
     const notes=[descriptions[s.payment],s.authorization?.state==='active'?'Monthly authorization active.':s.authorization?.state==='pending'?'Monthly authorization awaiting confirmation.':s.authorization?.state==='revoked'?'Monthly authorization canceled.':''].filter(Boolean);
+    if(s.authorization?.state==='active' && s.agreement && s.amount>Math.min(s.authorization.cap,s.agreement.agreement.cap)){
+      notes.push('The balance exceeds the monthly collection limit. Please contact your billing team.');
+    }
     el('payment-status').textContent=notes.join(' ');
     latestAgreement=s.agreement;
     canReplace=s.canReplace;
     el('resume').hidden=!s.canResume;
-    el('manage').hidden=!latestAgreement;
+    activeAuthorization=s.authorization?.state==='active';
+    el('manage').hidden=!latestAgreement||(!s.authorization && s.status!=='PAID');
+    el('manage').textContent=activeAuthorization?'Update monthly payment method':
+      s.authorization?.state==='pending'?'Continue monthly authorization':'Set up monthly payments';
+    el('separate-card').hidden=!invoice || !s.canPaySeparately || checkout==='card';
     el('replace').hidden=!canReplace;
     el('cancel').hidden=!['active','pending'].includes(s.authorization?.state);
     el('recovery').hidden=el('resume').hidden&&el('cancel').hidden&&el('replace').hidden&&el('manage').hidden;
@@ -109,18 +121,19 @@ const watchStatus=(prefill=true)=>{
   timer=window.setInterval(()=>void status(),config.mock?10000:30000);
 };
 window.addEventListener('pagehide',()=>window.clearInterval(timer));
-async function loadInvoice(){
+async function loadInvoice(separateCard=false){
   if(busy)return;busy=true;
   managing=false;
   el<HTMLInputElement>('initial').parentElement!.hidden=false;
-  form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.parentElement!.hidden=false;
   clearInvoice();
   message('message','Looking up invoice…');
   try{
     invoice=await api<Invoice>('lookup',token,{number:numberField.value});
     showSummary(invoice);
     el('terms').textContent=invoice.agreement?config.terms+' Maximum per invoice: '+money(invoice.agreement.cap)+'.':'';
-    form.hidden=false;
+    checkout=separateCard && invoice.canPaySeparately?'card':invoice.checkout;
+    el('separate-card').hidden=!invoice.canPaySeparately || checkout==='card';
+    form.querySelector<HTMLInputElement>('[name=method][value=card]')!.checked=true;
     for(const id of ['consent','initial'])el<HTMLInputElement>(id).checked=false;
     change();await status();
   }catch(error){message('message',(error as Error).message,true);}finally{busy=false;}
@@ -167,7 +180,6 @@ if(config.mock){
     useNativeAccess('');window.clearInterval(timer);
     challenge='';lookupForm.reset();verificationForm.reset();send.textContent='Send verification code';
     clearInvoice();el('recovery').hidden=true;el('payment-status').textContent='';showVerification(false);
-    form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.checked=true;
     message('message','');numberField.focus();
   };
 }
@@ -186,7 +198,6 @@ if(config.localSample && !link){
       el('invoice-hint').textContent='This sample invoice is ready for a simulated one-time card payment.';
       el('payment-status').textContent='';
       el('recovery').hidden=true;
-      form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.checked=true;
       watchStatus();
     }catch(error){
       message('message',(error as Error).message,true);
@@ -210,7 +221,7 @@ form.addEventListener('submit',async event=>{
   for(const field of form.querySelectorAll('input'))field.disabled=true;
   message('message','');
   try{
-    const recurring=frequencyWithDisabled();
+    const recurring=checkout==='monthly';
     if(!activeSecret){
       const method=form.querySelector<HTMLInputElement>('[name=method]:checked')!.value;
       const consent=el<HTMLInputElement>('consent').checked;
@@ -246,7 +257,7 @@ form.addEventListener('submit',async event=>{
   }catch(error){message('message',(error as Error).message,true);}
   finally{for(const field of form.querySelectorAll('input'))field.disabled=false;busy=false;submit.disabled=false;}
 });
-function frequencyWithDisabled(){return form.querySelector<HTMLInputElement>('[name=frequency]:checked')?.value==='monthly';}
+el('separate-card').onclick=()=>void loadInvoice(true);
 el('cancel').onclick=async()=>{
   if(!window.confirm('Cancel future automatic collections for this billing agreement?'))return;
   try{await api('cancel',token,{});clearComponent();form.hidden=true;message('message','Monthly authorization canceled. Payments already processing may still settle.');await status();}
@@ -265,10 +276,8 @@ el('resume').onclick=async()=>{
 
 el('manage').onclick=()=>{
   if(!latestAgreement?.agreement||busy)return;
-  managing=true;invoice=latestAgreement;form.hidden=false;
-  const once=form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!;
-  once.parentElement!.hidden=true;
-  form.querySelector<HTMLInputElement>('[name=frequency][value=monthly]')!.checked=true;
+  managing=activeAuthorization || latestAgreement.amount===0;
+  checkout='monthly';invoice=latestAgreement;form.hidden=false;el('separate-card').hidden=true;
   el<HTMLInputElement>('initial').checked=false;el<HTMLInputElement>('consent').checked=false;
   el('terms').textContent=config.terms+' Maximum per invoice: '+money(latestAgreement.agreement.cap)+'.';
   change();
@@ -279,7 +288,6 @@ el('replace').onclick=async()=>{
   try{
     const {number}=await api('replace',token,{});
     el<HTMLInputElement>('number').value=number;
-    form.querySelector<HTMLInputElement>('[name=frequency][value=once]')!.checked=true;
-    await loadInvoice();
+    await loadInvoice(true);
   }catch(error){message('message',(error as Error).message,true);}
 };

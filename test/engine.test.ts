@@ -14,11 +14,12 @@ import { Security } from '../src/security.ts';
 function fixture(){
   const db=new Store(':memory:'), mock=new Mock(db), engine=new Engine(db,mock,'tenant');
   db.run("INSERT INTO organizations VALUES('tenant','CLEARING')");
-  function invoice(n:number, overrides:Partial<Invoice>={}){
+  function invoice(n:number, overrides:Partial<Invoice>={},recurring=true){
     const cycle='2026-'+String(n+1).padStart(2,'0');
     const i=mock.put<Invoice>('invoice:i'+n,{id:'i'+n,tenant:'tenant',number:'INV-'+n,contact:'contact',currency:'AUD',amount:55000,
       status:'AUTHORISED',type:'ACCREC',due:cycle+'-10',description:'Services',...overrides});
     engine.register(i);
+    if(!recurring)return i;
     db.run("INSERT OR IGNORE INTO agreements VALUES('a','tenant','contact',70000)");
     db.run("UPDATE invoices SET agreement='a',cycle=? WHERE id=?",cycle,i.id);
     return i;
@@ -67,7 +68,7 @@ test('Stripe SDK verifies expected raw webhook body and rejects changed content'
 });
 test('card uses latest partial balance, reserves atomically and reconciles only after event',async()=>{
   const {db,mock,engine,invoice,settle}=fixture();
-  invoice(0,{amount:30000});
+  invoice(0,{amount:30000},false);
   await assert.rejects(engine.initiate('i0',undefined,undefined,undefined,55000),/balance changed/);
   const [one,two]=await Promise.allSettled([engine.initiate('i0'),engine.initiate('i0')]);
   assert.equal(Number(one.status==='fulfilled')+Number(two.status==='fulfilled'),1);
@@ -135,7 +136,7 @@ test('processing failure, mismatched event amount, reconciliation outage and res
   assert.equal(db.get('SELECT state FROM attempts WHERE intent=?',debit.id).state,'action_required');
   assert.equal((await mock.invoice('tenant',i.id)).amount,55000);
   assert.equal(db.get('SELECT count(*) AS n FROM reconciliation').n,0);
-  const card=invoice(2);
+  const card=invoice(2,{},false);
   const p=(await engine.initiate(card.id))!;
   mock.put(p.id,{...p,status:'succeeded',amount:p.amount+1});
   await assert.rejects(engine.sync(p.id),/identity or amount mismatch/);
@@ -152,7 +153,7 @@ test('processing failure, mismatched event amount, reconciliation outage and res
 });
 test('ambiguous Stripe timeout safely reuses the reserved intent key',async()=>{
   const {db,mock,engine,invoice}=fixture();
-  const i=invoice(0);
+  const i=invoice(0,{},false);
   const create=mock.createPayment.bind(mock);
   mock.createPayment=async args=>{await create(args);throw new Error('Stripe network interrupted');};
   await assert.rejects(engine.initiate(i.id));
@@ -226,7 +227,7 @@ test('reopening the SQLite database recovers an interrupted reconciliation job',
 
 test('only the verified success event may enqueue reconciliation, even if an older event sees a settled intent',async()=>{
   const {db,mock,engine,invoice}=fixture();
-  const i=invoice(0);
+  const i=invoice(0,{},false);
   const p=(await engine.initiate(i.id))!;
   mock.put(p.id,{...p,status:'succeeded'});
   engine.event('simulation','older-processing',{type:'payment_intent.processing',object:p.id});
@@ -235,4 +236,45 @@ test('only the verified success event may enqueue reconciliation, even if an old
   engine.event('simulation','actual-success',{type:'payment_intent.succeeded',object:p.id});
   await engine.work();
   assert.equal(db.get('SELECT state FROM reconciliation').state,'recorded');
+});
+
+test('checkout binds only the exact monthly template, keeps configured limits and creates no authorization on lookup',async()=>{
+  const {db,mock,engine,invoice}=fixture();
+  Object.assign(mock,{validateTemplate:async(i:Invoice,id:string)=>id==='monthly' && i.contact==='contact'});
+  const first=invoice(0,{template:'monthly',issued:'2026-01-03',reference:'shared'},false);
+  const [initial,repeated]=await Promise.all([engine.resolveBilling(first),engine.resolveBilling(first)]);
+  assert.equal(initial.id,repeated.id);
+  assert.equal(initial.cap,first.amount);
+  assert.equal(db.all('SELECT * FROM templates').length,1);
+  assert.equal(db.all('SELECT * FROM authorizations').length,0);
+  assert.equal(db.all('SELECT * FROM attempts').length,0);
+  assert.equal(engine.cardCheckout(first),false);
+  db.run('UPDATE agreements SET cap=? WHERE id=?',70000,initial.id);
+  const next=invoice(1,{template:'monthly',issued:'2026-02-03',amount:65000},false);
+  assert.equal((await engine.resolveBilling(next)).cap,70000);
+  assert.equal(engine.agreement(next.id).id,initial.id);
+  const unrelated=invoice(2,{reference:'shared'},false);
+  assert.equal(await engine.resolveBilling(unrelated),undefined);
+  assert.equal(engine.cardCheckout(unrelated),true);
+  await assert.rejects(engine.resolveBilling({...next,id:'duplicate'}),/conflicts/);
+  await assert.rejects(engine.resolveBilling({...first,template:undefined}),/needs review/);
+  await assert.rejects(engine.resolveBilling({...first,template:'weekly'}),/needs review/);
+  await assert.rejects(engine.resolveBilling({...next,contact:'different'}),/needs review/);
+});
+
+test('first invoice excluded from consent and a canceled failed debit can be paid separately, later covered invoices cannot',async()=>{
+  const {db,mock,engine,invoice,authorize}=fixture();
+  const first=invoice(0);
+  const authorization=await authorize('au_becs_debit',false);
+  assert.ok(engine.cardCheckout(first));
+  const next=invoice(1);
+  assert.equal(engine.cardCheckout(next),false);
+  await assert.rejects(engine.initiate(next.id),/recurring agreement/);
+  const attempt=(await engine.initiate(next.id,authorization.id,undefined,next.due))!;
+  assert.equal(engine.cardCheckout(next),false);
+  await mock.cancelPayment(attempt.id);
+  await engine.sync(attempt.id);
+  assert.ok(engine.cardCheckout(next));
+  assert.ok(await engine.initiate(next.id));
+  assert.equal(db.all("SELECT * FROM authorizations WHERE state='active'").length,1);
 });
