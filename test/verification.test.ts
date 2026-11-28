@@ -84,7 +84,9 @@ test('custom connection uses client credentials and rejects a mismatched or non-
     assert.equal(headers.get('xero-tenant-id'),null);
     if(url.endsWith('/Organisation'))return Response.json({Organisations:[organisation]});
     accounting++;
-    assert.match(url,/Invoices\/INV%2F101$/);
+    const query=new URL(url);
+    assert.equal(query.pathname,'/api.xro/2.0/Invoices');
+    assert.equal(query.searchParams.get('InvoiceNumbers'),'INV/101');
     return Response.json({Invoices:[{InvoiceID:'native',InvoiceNumber:'INV/101',Contact:{ContactID:'native-contact'},CurrencyCode:'AUD',
       AmountDue:641.37,Status:'AUTHORISED',Type:'ACCREC',RepeatingInvoiceID:'native-template'}]});
   });

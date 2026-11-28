@@ -6,6 +6,36 @@ import { Store } from './store.ts';
 type Tokens = {access_token:string;refresh_token?:string;expires_in:number; expires?:number};
 const accountingAPI='https://api.xero.com/api.xro/2.0/';
 const reference = (value: string | {id:string} | null) => typeof value === 'string' ? value : value?.id;
+async function xeroToken(clientId:string,clientSecret:string,values:Record<string,string>):Promise<Tokens>{
+  const res = await fetch('https://identity.xero.com/connect/token', {
+    method:'POST', headers:{Authorization:'Basic '+Buffer.from(clientId+':'+clientSecret).toString('base64')},
+    body:new URLSearchParams(values), signal:AbortSignal.timeout(20000)
+  });
+  if (!res.ok) throw new Error('Xero token exchange failed (HTTP '+res.status+'). Check the app credentials and authorisation.');
+  const token = await res.json() as Tokens;
+  if(!token.access_token || !Number.isFinite(token.expires_in) || token.expires_in<=0)throw new Error('Invalid Xero token response');
+  token.expires = Date.now() + token.expires_in * 1000;
+  return token;
+}
+
+async function demoOrganisation(access:string,tenantHeader?:string):Promise<string>{
+  const result=await fetch(accountingAPI+'Organisation',{
+    headers:{Authorization:'Bearer '+access,Accept:'application/json',...(tenantHeader?{'Xero-Tenant-Id':tenantHeader}:{})},
+    signal:AbortSignal.timeout(20000)
+  });
+  if(!result.ok)throw new Problem(503,'Unable to read the Xero organisation (HTTP '+result.status+'). Check accounting.settings.read access.');
+  const {Organisations}=await result.json();
+  const org=Array.isArray(Organisations)&&Organisations.length===1?Organisations[0]:null;
+  if(!org?.OrganisationID || org.IsDemoCompany!==true || org.CountryCode!=='AU' || org.BaseCurrency!=='AUD')
+    throw new Problem(503,'The Xero connection must identify the configured Australian Demo Company.');
+  return org.OrganisationID;
+}
+
+export async function identifyCustomDemo(clientId:string,clientSecret:string){
+  const token=await xeroToken(clientId,clientSecret,{grant_type:'client_credentials'});
+  return demoOrganisation(token.access_token);
+}
+
 export class Live implements Provider {
   stripe: Stripe;
   private refreshing = new Map<string, Promise<string>>();
@@ -17,30 +47,16 @@ export class Live implements Provider {
     this.stripe = new Stripe(config.STRIPE_SECRET!, {maxNetworkRetries:2,timeout:20000});
   }
   async exchange(values: Record<string,string>): Promise<Tokens> {
-    const res = await fetch('https://identity.xero.com/connect/token', {
-      method:'POST', headers:{Authorization:'Basic '+Buffer.from(this.config.XERO_CLIENT_ID+':'+this.config.XERO_CLIENT_SECRET).toString('base64')},
-      body:new URLSearchParams(values), signal:AbortSignal.timeout(20000)
-    });
-    if (!res.ok) throw new Error('Xero token exchange failed');
-    const token = await res.json() as Tokens;
-    if(!token.access_token || !Number.isFinite(token.expires_in) || token.expires_in<=0)throw new Error('Invalid Xero token response');
-    token.expires = Date.now() + token.expires_in * 1000;
-    return token;
+    return xeroToken(this.config.XERO_CLIENT_ID!,this.config.XERO_CLIENT_SECRET!,values);
   }
   save(tenant: string, token: Tokens) {
     this.db.run('INSERT INTO oauth VALUES(?,?) ON CONFLICT(tenant) DO UPDATE SET encrypted=excluded.encrypted',tenant,this.security.encrypt(token));
   }
   async confirmDemo(tenant:string,access:string){
-    const result=await fetch(accountingAPI+'Organisation',{
-      headers:{Authorization:'Bearer '+access,Accept:'application/json',...(!this.custom?{'Xero-Tenant-Id':tenant}:{})},
-      signal:AbortSignal.timeout(20000)
-    });
-    if(!result.ok)throw new Problem(503,'Unable to verify the configured Xero Demo Company.');
-    const {Organisations}=await result.json();
-    const org=Array.isArray(Organisations)&&Organisations.length===1?Organisations[0]:null;
+    const organisationId=await demoOrganisation(access,this.custom?undefined:tenant);
     const expected=this.config.XERO_ORGANISATION_ID??tenant;
-    if(org?.OrganisationID?.toLowerCase()!==expected.toLowerCase() || org.IsDemoCompany!==true || org.CountryCode!=='AU' || org.BaseCurrency!=='AUD')
-      throw new Problem(503,'The Xero connection must identify the configured Australian Demo Company.');
+    if(organisationId.toLowerCase()!==expected.toLowerCase())
+      throw new Problem(503,'The connection does not match the configured Australian Demo Company.');
     this.verified.set(tenant,access);
   }
   async checkDemo(tenant:string){await this.token(tenant);}
@@ -88,8 +104,9 @@ export class Live implements Provider {
     return this.normalize(tenant,invoice);
   }
   async invoiceByNumber(tenant:string,number:string):Promise<Invoice>{
-    // A dot segment would be normalized by the URL parser.
-    const path=number==='.'||number==='..'?'Invoices?'+new URLSearchParams({InvoiceNumbers:number}):'Invoices/'+encodeURIComponent(number);
+    // Xero's InvoiceNumbers filter separates values with commas. Use the single-record route for a literal comma.
+    const path=number.includes(',')?'Invoices/'+encodeURIComponent(number):
+      'Invoices?'+new URLSearchParams({InvoiceNumbers:number,page:'1'});
     const {Invoices}=await this.xero(tenant,path);
     const matches=Array.isArray(Invoices)?Invoices.filter(i=>i.InvoiceNumber===number && i.Type==='ACCREC'):[];
     if(matches.length!==1)throw new Problem(404,'Invoice unavailable.');

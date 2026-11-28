@@ -13,9 +13,9 @@ try{
   else token=sessionStorage.getItem(accessKey)??'';
 }catch{ /* Continue in memory when browser storage is blocked. */ }
 el('mode').textContent=config.mock?'SIMULATION · NO FUNDS MOVE':'STRIPE TEST MODE';
-if(config.mock && !token)el('invoice-hint').textContent=config.localSample?
-  'Load a sample invoice to try a one-time card payment.':
-  'In the Demo dashboard, find your invoice and select Open payment page.';
+if(config.mock)el('invoice-hint').textContent=token?'Look up the invoice opened from the demo dashboard.':
+  config.localSample?'This simulator uses sample invoices. For an invoice created in Xero, start the portal with npm run xero.':
+  'In the Demo dashboard, find your simulated invoice and select Open payment page.';
 const form=el<HTMLFormElement>('payment');
 const lookupForm=el<HTMLFormElement>('lookup');
 const verificationForm=el<HTMLFormElement>('verification');
@@ -139,10 +139,11 @@ lookupForm.addEventListener('submit',async event=>{
   }catch(error){message('message',(error as Error).message,true);}
   finally{busy=false;send.disabled=false;}
 });
-if(config.mock)el<HTMLButtonElement>('lookup-button').disabled=false;
-else {
-  el('lookup-button').hidden=true;el('email-fields').hidden=false;emailField.required=true;
-  el('invoice-hint').textContent='Use the email address recorded on the contact in Xero.';
+send.disabled=false;
+if(config.mock){
+  el('email-fields').hidden=true;emailField.disabled=true;
+  send.textContent='Look up';
+}else{
   verificationForm.onsubmit=async event=>{
     event.preventDefault();
     if(!challenge||busy)return;busy=true;verify.disabled=true;

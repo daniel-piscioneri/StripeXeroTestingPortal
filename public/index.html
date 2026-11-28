@@ -10,13 +10,13 @@
 <p id="sample-actions" hidden><button type="button" id="sample" class="secondary">Load sample invoice</button></p>
 <form id="lookup">
   <label for="number">Invoice number</label>
-  <div class="group"><input id="number" name="number" maxlength="255" autocomplete="off" placeholder="e.g. INV-0100" required><button class="secondary" id="lookup-button" disabled>Look up</button></div>
-  <div id="email-fields" hidden>
+  <input id="number" name="number" maxlength="255" autocomplete="off" placeholder="e.g. INV-0100" required>
+  <div id="email-fields">
     <label for="invoice-email">Xero contact email</label>
-    <input type="email" id="invoice-email" maxlength="254" autocomplete="email">
-    <button class="primary" id="send-code">Send verification code</button>
+    <input type="email" id="invoice-email" maxlength="254" autocomplete="email" required>
   </div>
-  <p id="invoice-hint" class="hint">Use the invoice access link provided to you.</p>
+  <p id="invoice-hint" class="hint">We’ll send a six-digit code to the email address on your Xero contact.</p>
+  <button class="primary" id="send-code" disabled>Send verification code</button>
 </form>
 <form id="verification" hidden>
   <label for="verification-code">Verification code</label>

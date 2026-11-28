@@ -1,13 +1,15 @@
 NATIVE AUSTRALIAN XERO DEMO COMPANY
 
-Install Node.js 24 or newer. In this folder run npm ci.
-Copy .env.example to .env or use secure environment settings.
-Follow NATIVE-ACCEPTANCE.md to configure your Australian Xero Demo Company,
-Stripe test mode and the SMTP relay used for verification codes.
-Run npm start and open the URL printed in your terminal.
+Install Node.js 24 or newer. If the simulator is running, stop it with Ctrl+C.
+In this folder run npm ci, then npm run xero. Open the new private .env.xero
+and follow the first section of NATIVE-ACCEPTANCE.md to connect the company
+where you created your invoice, Stripe test mode and verification email.
+Use npm run xero -- --identify to find your authorised Custom Connection's
+Australian Demo Company ID. After configuration, run npm run xero again.
 
-Create contacts, invoices and repeating invoice templates in the Xero website.
-Enter a native invoice number and Xero contact email in the portal.
+Open http://127.0.0.1:3001/ to look up your approved Xero invoice using its
+number, the contact's primary email and the code sent to that mailbox.
+The operator dashboard is at /admin and uses ADMIN_TOKEN from .env.xero.
 
 The optional simulator uses separate local fixtures. Its launcher is
 node start-demo.mjs after npm run build. See README.md for details.

@@ -6,7 +6,9 @@ This isolated TypeScript application provides a customer portal and protected op
 
 Use a fresh database and `PORTAL_MODE=live-test`. The public portal starts with a Xero invoice number and contact email. Staff create and approve invoices and manage contact details directly in Xero. The dashboard maps existing Xero-generated repeating invoices to collection agreements.
 
-Install Node.js 24 or newer, run `npm ci`, and copy `.env.example` to `.env`. Set the environment values through your secret store or a private local file, then run `npm start`. Open the URL shown in the terminal. See [Native acceptance](NATIVE-ACCEPTANCE.md) for provider setup, monthly cycles and evidence.
+For the local Xero portal on port 3001, stop the simulator with Ctrl+C. With Node.js 24 or newer, run `npm ci` followed by `npm run xero`. The first run creates a private `.env.xero`, generates the dashboard and encryption keys, and lists missing settings. Configure the Australian Demo Company, Stripe test mode and verification email there, then run `npm run xero` again. Existing installations configured through `.env` or secure environment variables can still use `npm start`. [Connect your Demo Company](NATIVE-ACCEPTANCE.md#connect-your-existing-invoice-on-port-3001)
+
+At the customer portal, enter the exact invoice number and primary Xero contact email. Enter the six-digit email code to view the invoice and pay its outstanding balance. One-time invoices can be looked up as soon as they are approved in Xero. The dashboard also offers **Find in Xero** for a staff lookup.
 
 ## Optional local simulation
 

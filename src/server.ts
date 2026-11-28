@@ -11,7 +11,11 @@ import { verificationMailer } from './email.ts';
 import { invoiceNumber, Verification } from './verification.ts';
 
 if(process.env.NODE_ENV==='production')throw new Error('This service is demo-only');
-process.loadEnvFile && (()=>{try{process.loadEnvFile();}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}})();
+try {
+  process.loadEnvFile(process.env.PORTAL_ENV_FILE ?? '.env');
+} catch (error) {
+  if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || process.env.PORTAL_ENV_FILE) throw error;
+}
 if(process.env.NODE_ENV==='production')throw new Error('This service is demo-only');
 const env=process.env;
 const mock=env.PORTAL_MODE==='mock';
@@ -23,14 +27,22 @@ const localSample=mock && env.LOCAL_SAMPLE_INVOICE==='yes' && bindAddress==='127
 const secret=env.ADMIN_TOKEN??'';
 if(secret.length<24)throw new Error('ADMIN_TOKEN needs at least 24 characters');
 const security=new Security(Buffer.from(env.PORTAL_KEY??'','base64'));
-const db=new Store(env.DATABASE_PATH??'portal.sqlite');
 const tenant=mock?'simulated-xero':(env.XERO_TENANT_ID??'').toLowerCase();
 const clearing=mock?'MOCK':env.XERO_CLEARING_CODE!;
 const authMode=env.XERO_AUTH_MODE??'custom';
 const uuid=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-if(!mock && (!uuid.test(tenant??'') || !uuid.test(env.XERO_ORGANISATION_ID??tenant) || !clearing || !env.XERO_CLIENT_ID || !env.XERO_CLIENT_SECRET ||
-    !['custom','code'].includes(authMode) || !env.STRIPE_WEBHOOK_SECRET || env.XERO_TEST_TENANT_CONFIRMED!=='yes' || env.EXCLUSIVE_XERO_PAYMENT_WRITER!=='yes'))
-  throw new Error('Dedicated Australian Xero Demo Company and Stripe test settings required');
+if(!mock){
+  const missing=['XERO_CLIENT_ID','XERO_CLIENT_SECRET','XERO_TENANT_ID','XERO_CLEARING_CODE',
+    'XERO_TEST_TENANT_CONFIRMED','EXCLUSIVE_XERO_PAYMENT_WRITER','STRIPE_SECRET','STRIPE_PUBLISHABLE',
+    'STRIPE_WEBHOOK_SECRET','SMTP_HOST','SMTP_USER','SMTP_PASSWORD','SMTP_FROM'].filter(name=>!env[name]?.trim());
+  if(missing.length)throw new Error('Complete the private '+(env.PORTAL_ENV_FILE??'.env')+' or server environment settings. Missing: '
+    +missing.join(', ')+'. See NATIVE-ACCEPTANCE.md, then restart.');
+  if(!uuid.test(tenant) || !uuid.test(env.XERO_ORGANISATION_ID??tenant))throw new Error('Check the Xero tenant and organisation IDs.');
+  if(!['custom','code'].includes(authMode))throw new Error('XERO_AUTH_MODE must be custom or code.');
+  if(env.XERO_TEST_TENANT_CONFIRMED!=='yes' || env.EXCLUSIVE_XERO_PAYMENT_WRITER!=='yes')
+    throw new Error('Confirm the dedicated Demo Company and exclusive payment writer in the native connection guide.');
+}
+const db=new Store(env.DATABASE_PATH??'portal.sqlite');
 if(db.get('SELECT id FROM organizations WHERE id<>? LIMIT 1',tenant))throw new Error('Use a separate database for this billing environment.');
 db.run('INSERT INTO organizations VALUES(?,?) ON CONFLICT(id) DO UPDATE SET clearing_code=excluded.clearing_code',tenant,clearing);
 const provider=mock?new Mock(db):new Live(db,security,{...env,XERO_AUTH_MODE:authMode});
@@ -308,6 +320,13 @@ if(provider instanceof Live){
   app.post('/api/admin/xero-check',async(_req,res)=>{
     await live.checkDemo(tenant);res.json({status:'Verified Australian Xero Demo Company'});
   });
+  app.post('/api/admin/xero-invoice',async(req,res)=>{
+    const invoice=await live.invoiceByNumber(tenant,invoiceNumber(req.body?.number));
+    const email=await live.contactEmail(tenant,invoice.contact);
+    db.audit('operator checked Xero invoice',invoice.id);
+    res.json({number:invoice.number,status:invoice.status,currency:invoice.currency,amount:invoice.amount,
+      due:invoice.due,hasContactEmail:!!email});
+  });
 }
 if(provider instanceof Live && !provider.custom){
   const live=provider;
@@ -337,7 +356,14 @@ app.use((error:unknown,_req:express.Request,res:express.Response,_next:express.N
   res.status(status).json({error:error instanceof Problem?error.message:'The request could not be completed. Try again or contact support.'});
 });
 const port=Number(env.PORT??(origin.port||3000));
-app.listen(port,bindAddress,()=>{
+app.listen(port,bindAddress,(error?:Error)=>{
+  if(error){
+    console.error((error as NodeJS.ErrnoException).code==='EADDRINUSE'
+      ? 'Port '+port+' is already in use. Stop the other portal with Ctrl+C, then restart.'
+      : 'Could not listen on '+bindAddress+':'+port+' ('+(error as NodeJS.ErrnoException).code+').');
+    process.exitCode=1;
+    return;
+  }
   engine.recoverInterrupted();
   db.run("DELETE FROM jobs WHERE kind='oauth-state' AND due<?",Date.now());
   engine.scheduleScan();engine.detect();void engine.work();

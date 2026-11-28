@@ -1,6 +1,8 @@
 // Test preload. All Xero and SMTP calls are intercepted before the application starts.
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import nodemailer from 'nodemailer';
+import Stripe from 'stripe';
+import assert from 'node:assert/strict';
 
 const organisation='10000000-0000-0000-0000-000000000001';
 const contact='10000000-0000-0000-0000-000000000002';
@@ -12,7 +14,21 @@ const invoices=[
 ].map(item=>({...item,Type:'ACCREC',Status:'AUTHORISED',CurrencyCode:'AUD',AmountDue:641.37,DateString:'2026-11-10',
   DueDateString:'2026-11-26',Contact:{ContactID:contact},LineItems:[{Description:'Xero contract services'}]}));
 
-globalThis.fetch=async (input)=>{
+const payments=[];
+let intent;
+Stripe.resources.PaymentIntents.prototype.create=async function(params){
+  assert.equal(params.amount,64137);
+  assert.equal(params.currency,'aud');
+  intent={...params,id:'pi_fixture',client_secret:'pi_fixture_secret_test',status:'requires_payment_method',livemode:false};
+  return intent;
+};
+Stripe.resources.PaymentIntents.prototype.retrieve=async function(id){
+  assert.equal(id,intent.id);
+  if(existsSync(process.env.FIXTURE_CONFIRMED))Object.assign(intent,{status:'succeeded',amount_received:intent.amount});
+  return intent;
+};
+
+globalThis.fetch=async (input,init)=>{
   const url=new URL(input);
   const record=url.pathname.split('/').at(-1);
   if(url.hostname==='identity.xero.com')return Response.json({access_token:'fixture-xero-token',expires_in:1800});
@@ -21,7 +37,24 @@ globalThis.fetch=async (input)=>{
   if(record===contact)return Response.json({Contacts:[{ContactID:contact,ContactStatus:'ACTIVE',EmailAddress:billingEmail}]});
   if(record===repeating)return Response.json({RepeatingInvoices:[{RepeatingInvoiceID:repeating,Type:'ACCREC',Status:'AUTHORISED',
     Contact:{ContactID:contact},Schedule:{Unit:'MONTHLY',Period:1}}]});
-  const invoice=invoices.find(i=>i.InvoiceID===record||i.InvoiceNumber===record);
+  if(record==='Invoices'){
+    const number=url.searchParams.get('InvoiceNumbers');
+    return Response.json({Invoices:invoices.filter(i=>i.InvoiceNumber===number)});
+  }
+  if(record==='Payments'){
+    if(init.method==='PUT'){
+      const entry=JSON.parse(init.body);
+      assert.equal(entry.Invoice.InvoiceID,invoices[0].InvoiceID);
+      assert.equal(entry.Reference,'Stripe pi_fixture');
+      assert.equal(entry.Account.Code,'DEMO');
+      assert.equal(entry.Amount,invoices[0].AmountDue);
+      invoices[0].AmountDue=0;
+      invoices[0].Status='PAID';
+      payments.push({...entry,PaymentID:'fixture-xero-payment'});
+    }
+    return Response.json({Payments:payments});
+  }
+  const invoice=invoices.find(i=>i.InvoiceID===record);
   if(invoice)return Response.json({Invoices:[invoice]});
   return new Response(null,{status:404});
 };

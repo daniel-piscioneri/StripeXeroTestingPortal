@@ -34,6 +34,7 @@ async function dashboard(){
   const s=await api('admin/state',token);
   const simulation=s.mode==='Simulation';
   el('seed').hidden=!simulation;el('link-form').hidden=!simulation;
+  el('xero-lookup').hidden=simulation;
   el('connect').hidden=simulation||s.xeroAuth!=='code';el('verify-xero').hidden=simulation;
   el('map-invoice-label').textContent=simulation?'Invoice ID':'Xero invoice number';
   el('map-submit').textContent=simulation?'Save mapping and issue link':'Save mapping';
@@ -61,6 +62,18 @@ el<HTMLFormElement>('login').onsubmit=event=>{
   void runAction(async()=>{await dashboard();el('login').hidden=true;el<HTMLInputElement>('token').value='';});
 };
 el('refresh').onclick=()=>void runAction(dashboard);
+el<HTMLFormElement>('xero-lookup').onsubmit=event=>{
+  event.preventDefault();
+  const result=el('xero-result');
+  result.textContent='';
+  void runAction(async()=>{
+    const invoice=await api<{number:string;status:string;currency:string;amount:number;due:string;hasContactEmail:boolean}>(
+      'admin/xero-invoice',token,{number:el<HTMLInputElement>('xero-number').value});
+    const balance=new Intl.NumberFormat('en-AU',{style:'currency',currency:invoice.currency,currencyDisplay:'code'}).format(invoice.amount/100);
+    result.textContent=[invoice.number,invoice.status,balance+' outstanding',invoice.due?'Due '+invoice.due:'',
+      invoice.hasContactEmail?'Contact email on file.':'Add a primary email to the active contact in Xero.'].filter(Boolean).join(' · ');
+  });
+};
 el('detect').onclick=()=>void runAction(async()=>{await api('admin/detect',token,{});await dashboard();});
 el('connect').onclick=()=>void runAction(async()=>{const {url}=await api('admin/connect',token,{});location.assign(url);});
 el('verify-xero').onclick=()=>void runAction(async()=>{

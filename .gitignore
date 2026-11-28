@@ -4,3 +4,4 @@ node_modules/
 public/assets/
 
 .local-demo-credentials.json
+.env.xero
