@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { Problem, type Invoice } from './domain.ts';
 import { Security, equals } from './security.ts';
 import { Store } from './store.ts';
+import { mailbox, smtpFailure } from './email.ts';
 
 type XeroIdentity = {
   invoiceByNumber(tenant:string,number:string):Promise<Invoice>;
@@ -16,12 +17,6 @@ export const invoiceNumber=(input:unknown)=>{
   if(!/^[\x20-\x7e]{1,255}$/.test(value))throw new Problem(400,'Enter a valid Xero invoice number.');
   return value;
 };
-function mailbox(value:unknown){
-  if(typeof value!=='string')return;
-  const address=value.trim();
-  if(address.length>254 || !/^[^\s@<>(),:;\x00-\x1f\x7f]+@[^\s@<>(),:;\x00-\x1f\x7f]+\.[^\s@<>(),:;\x00-\x1f\x7f]+$/.test(address))return;
-  return address;
-}
 function hasCustomerAccess(i:Invoice){
   return i.type==='ACCREC' && i.currency==='AUD' && ['AUTHORISED','PAID'].includes(i.status);
 }
@@ -46,24 +41,45 @@ export class Verification {
     const challenge=randomUUID();
     const invoiceAllowed=this.allow('invoice:'+number.toLowerCase(),5,600000);
     const mailboxAllowed=this.allow('mailbox:'+address.toLowerCase(),5,600000);
-    const delivery=invoiceAllowed&&mailboxAllowed?this.deliver(challenge,number,address):Promise.resolve();
-    return {challenge,delivery};
+    if(!invoiceAllowed || !mailboxAllowed){
+      this.db.audit('Verification skipped — request limit reached',challenge);
+      return {challenge,delivery:Promise.resolve()};
+    }
+    return {challenge,delivery:this.deliver(challenge,number,address)};
   }
   private async deliver(challenge:string,number:string,address:string){
-    try {
-      const i=await this.xero.invoiceByNumber(this.tenant,number);
-      if(i.number!==number || !hasCustomerAccess(i))return;
-      const recipient=mailbox(await this.xero.contactEmail(this.tenant,i.contact));
-      if(!recipient || !equals(recipient.toLowerCase(),address.toLowerCase()))return;
-      const code=randomInt(1000000).toString().padStart(6,'0');
-      this.db.run('DELETE FROM invoice_challenges WHERE expires<=?',this.now());
-      this.db.run('INSERT INTO invoice_challenges(id,tenant,invoice,contact,email_mac,code_mac,expires) VALUES(?,?,?,?,?,?,?)',
-        challenge,this.tenant,i.id,i.contact,this.emailMAC(recipient),this.security.mac('otp-code',challenge+':'+code),this.now()+challengeLifetime);
-      try {await this.email(recipient,code);}
-      catch(error){this.db.run('DELETE FROM invoice_challenges WHERE id=?',challenge);throw error;}
-    } catch(error) {
-      if(!(error instanceof Problem && error.status===404))this.db.audit('verification delivery unavailable',challenge);
+    let invoice:Invoice;
+    let recipient:string|undefined;
+    try{
+      invoice=await this.xero.invoiceByNumber(this.tenant,number);
+      if(invoice.number!==number || !hasCustomerAccess(invoice)){
+        this.db.audit('Verification skipped — invoice unavailable or ineligible',challenge);
+        return;
+      }
+      recipient=mailbox(await this.xero.contactEmail(this.tenant,invoice.contact));
+    }catch(error){
+      const missing=error instanceof Problem && error.status===404;
+      this.db.audit(missing?'Verification skipped — Xero record unavailable':'Verification stopped — Xero lookup failed',challenge);
+      return;
     }
+    if(!recipient || !equals(recipient.toLowerCase(),address.toLowerCase())){
+      this.db.audit('Verification skipped — check the primary Xero contact email',challenge);
+      return;
+    }
+    const code=randomInt(1000000).toString().padStart(6,'0');
+    this.db.run('DELETE FROM invoice_challenges WHERE expires<=?',this.now());
+    this.db.run('INSERT INTO invoice_challenges(id,tenant,invoice,contact,email_mac,code_mac,expires) VALUES(?,?,?,?,?,?,?)',
+      challenge,this.tenant,invoice.id,invoice.contact,this.emailMAC(recipient),this.security.mac('otp-code',challenge+':'+code),this.now()+challengeLifetime);
+    try{
+      await this.email(recipient,code);
+    }catch(error){
+      this.db.transaction(()=>{
+        this.db.run('DELETE FROM invoice_challenges WHERE id=?',challenge);
+        this.db.audit('Verification email — '+smtpFailure(error),challenge);
+      });
+      return;
+    }
+    this.db.audit('Verification email accepted by SMTP',challenge);
   }
   emailMAC(address:string){return this.security.mac('otp-email',address.toLowerCase());}
   async verifiedContact(contact:string,emailMAC:string){

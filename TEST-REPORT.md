@@ -6,12 +6,14 @@
 | --- | --- | --- |
 | `npm run check` | Passed | TypeScript source and test checks |
 | `npm run build` | Passed | Browser module compilation |
-| `npm test` | 18 passed | SQLite engine, Xero adapter, email verification and Stripe signature tests |
+| `npm test` | 19 passed | SQLite engine, Xero adapter, email verification and Stripe signature tests |
 | `npm run browser` | Passed | All three simulation payment flows and the native-mode invoice-to-payment browser test with isolated provider fixtures |
 
 The native-mode Chromium test runs the actual portal server. It verifies that the balance stays hidden before code redemption, the wrong email receives no code, the correct Xero email opens the exact invoice and balance, codes cannot be reused, and a verified session cannot access another invoice. It also verifies that native mode rejects fixture creation and operator access links, and that a same-contact invoice without a template cannot be mapped. The native-mode test checks an invoice by number from the protected dashboard, then verifies that the ordinary invoice is still absent from the local invoice table. The customer opens the portal without a link, authenticates by email, and confirms a one-time payment on the original invoice. The fixture balance stays outstanding after browser confirmation. Two deliveries of the same test-signed success event produce one Xero payment entry and a zero balance. Stripe, the Xero API and email delivery are simulated for this automated test.
 
 The automated adapter tests cover the Custom Connection client-credentials grant, an incorrect organisation, a non-demo organisation, an incorrect region and the exact Xero payment payload. The engine tests cover changing balances, duplicate and out-of-order events, transient provider failures and interrupted reconciliation. The Chromium simulation scenarios cover a one-time card payment, and initial plus three subsequent monthly collections for each recurring method. They verify that simulated BECS processing leaves the invoice outstanding until success.
+
+The standalone email diagnostic was tested against a loopback TLS SMTP relay using Nodemailer. A connection-only check sent zero messages. One test was accepted, incorrect credentials produced SMTP 535, and a rejected recipient produced SMTP 550. The verification regression also checks that a rejected message invalidates the code and that dashboard audit entries omit raw SMTP replies, addresses and codes. Delivery to an external mailbox still depends on the operator’s mail provider.
 
 ## Native provider acceptance
 

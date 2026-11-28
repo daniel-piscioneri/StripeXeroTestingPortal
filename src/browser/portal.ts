@@ -134,7 +134,7 @@ lookupForm.addEventListener('submit',async event=>{
     useNativeAccess('');window.clearInterval(timer);
     challenge=response.challenge;
     codeField.value='';send.textContent='Send a new code';showVerification(false);
-    message('message','If the details match Xero, a code will arrive by email. It expires in 10 minutes.');
+    message('message','If the details match Xero, a code will arrive by email. It expires in 10 minutes. Request reference '+challenge.slice(0,8)+'.');
     codeField.focus();
   }catch(error){message('message',(error as Error).message,true);}
   finally{busy=false;send.disabled=false;}

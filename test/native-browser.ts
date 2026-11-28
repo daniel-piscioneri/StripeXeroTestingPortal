@@ -82,6 +82,7 @@ try{
   const pending=page.waitForResponse(r=>r.url().endsWith('/verification/start')&&r.status()===202);
   await page.getByRole('button',{name:'Send a new code'}).click();
   const {challenge}=await (await pending).json();
+  await page.getByText('Request reference '+challenge.slice(0,8),{exact:false}).waitFor();
   const email=await waitFor(async()=>{
     try{return JSON.parse((await readFile(mailbox,'utf8')).trim());}catch{return undefined;}
   });
@@ -114,6 +115,7 @@ try{
   await waitFor(async()=> (await invoiceState()).status==='PAID'?true:undefined);
   assert.equal((await invoiceState()).amount,0);
   const state=await (await fetch(origin+'/api/admin/state',{headers:{Authorization:'Bearer '+admin}})).json();
+  assert.ok(state.audit.some((entry:{action:string;subject:string})=>entry.action==='Verification email accepted by SMTP' && entry.subject===challenge));
   assert.equal(state.reconciliation.length,1);
   assert.equal(state.reconciliation[0].xero_payment,'fixture-xero-payment');
   assert.equal(state.reconciliation[0].invoice_number,'XERO-NATIVE-100');

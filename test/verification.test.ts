@@ -7,7 +7,7 @@ import type { Invoice } from '../src/domain.ts';
 import { Live } from '../src/live.ts';
 import { Verification } from '../src/verification.ts';
 
-function verifierFixture(){
+function verifierFixture(sendOverride?:(address:string,code:string)=>Promise<void>){
   const db=new Store(':memory:');
   const invoice:Invoice={id:'xero-existing',number:'INV/101',tenant:'demo',contact:'contact',currency:'AUD',
     amount:64137,status:'AUTHORISED',type:'ACCREC',due:'2026-12-01',description:'Quarterly hosting'};
@@ -19,7 +19,8 @@ function verifierFixture(){
     invoice:async ()=>invoice,
     contactEmail:async ()=>address
   };
-  const verification=new Verification(db,new Security(randomBytes(32)),'demo',adapter,async (address,code)=>{sent.push({address,code});},()=>now);
+  const send=sendOverride??(async (address:string,code:string)=>{sent.push({address,code});});
+  const verification=new Verification(db,new Security(randomBytes(32)),'demo',adapter,send,()=>now);
   return {verification,sent,db,invoice,advance:(milliseconds:number)=>now+=milliseconds,changeEmail:(next:string)=>address=next};
 }
 
@@ -29,10 +30,13 @@ test('only the Xero contact mailbox receives a code and only one request can red
   const missing=verification.start('missing','xero.customer@example.com','tester');
   await Promise.all([wrong.delivery,missing.delivery]);
   assert.equal(sent.length,0);
+  assert.match(db.get('SELECT action FROM audit WHERE subject=?',wrong.challenge).action,/check the primary Xero contact email/);
+  assert.match(db.get('SELECT action FROM audit WHERE subject=?',missing.challenge).action,/invoice unavailable/);
   assert.equal(db.get('SELECT count(*) AS total FROM invoice_challenges').total,0);
   assert.match(wrong.challenge,/^[a-f0-9-]{36}$/);
   const pending=verification.start('INV/101','xero.customer@example.com','tester');
   await pending.delivery;
+  assert.equal(db.get('SELECT action FROM audit WHERE subject=?',pending.challenge).action,'Verification email accepted by SMTP');
   const [{code,address}]=sent;
   assert.match(code,/^\d{6}$/);
   assert.equal(address,'Xero.Customer@example.com');
@@ -44,6 +48,16 @@ test('only the Xero contact mailbox receives a code and only one request can red
   assert.equal(success?.value.invoice.amount,64137);
   assert.equal(outcomes.filter(o=>o.status==='fulfilled').length,1);
   assert.equal(db.get('SELECT count(*) AS total FROM invoice_challenges').total,0);
+});
+test('SMTP rejection is recorded privately, removes the code, and redacts raw provider details',async()=>{
+  const {verification,db}=verifierFixture(async(address,code)=>{
+    throw Object.assign(new Error('private email '+address+' code '+code),{code:'EAUTH',responseCode:535});
+  });
+  const request=verification.start('INV/101','xero.customer@example.com','tester');
+  await request.delivery;
+  assert.equal(db.get('SELECT count(*) AS total FROM invoice_challenges').total,0);
+  const record=db.get('SELECT * FROM audit WHERE subject=?',request.challenge);
+  assert.equal(record.action,'Verification email — SMTP login rejected. Check SMTP_USER and SMTP_PASSWORD. (SMTP 535)');
 });
 test('verification rejects expired codes, changed Xero addresses and exhausted attempts',async()=>{
   const {verification,sent,advance,changeEmail}=verifierFixture();
