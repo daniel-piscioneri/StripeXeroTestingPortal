@@ -24,7 +24,7 @@ function table(title:string,rows:any[],columns:string[],actions?:(row:any)=>HTML
     const line=body.insertRow();
     for(const name of columns){
       const value=row[name];line.insertCell().textContent=value==null?'—':name==='amount'||name==='cap'?money(value):
-        ['created','updated'].includes(name)?new Date(value).toLocaleString():String(value);
+        ['created','updated','retry_after'].includes(name)?new Date(value).toLocaleString():String(value);
     }
     if(actions)line.insertCell().append(...actions(row));
   }
@@ -52,9 +52,12 @@ async function dashboard(){
       [button('Simulate success',async()=>{await api('admin/settle',token,{id:row.intent});await dashboard();}),
        button('Simulate failure',async()=>{await api('admin/settle',token,{id:row.intent,fail:true});await dashboard();})]:[]),
     table('Xero reconciliation',s.reconciliation,['invoice_number','invoice_id','intent','amount','xero_payment','state','updated']),
-    table('Background jobs',s.jobs,['id','kind','invoice_number','amount','state','tries','error'],row=>
-      row.state==='review' || (row.kind==='reconcile' && row.state==='queued' && row.tries>0 && row.error)?
-      [button(row.kind==='reconcile'?'Retry reconciliation':'Retry job',async()=>{await api('admin/retry',token,{id:row.id});await dashboard();})]:[]),
+    table('Background jobs',s.jobs,['id','kind','invoice_number','amount','state','tries','retry_after','error'],row=>{
+      const waiting=row.retry_after>Date.now();
+      if(row.state!=='review' && !(row.kind==='reconcile' && row.state==='queued' && row.tries>0 && row.error && !waiting))return [];
+      const label=row.kind==='reconcile'?(waiting?'Schedule reconciliation retry':'Retry reconciliation'):'Retry job';
+      return [button(label,async()=>{await api('admin/retry',token,{id:row.id});await dashboard();})];
+    }),
     table('Webhook history',s.events,['source','id','payload','created']),table('Audit history',s.audit,['action','subject','created'])
   );
 }

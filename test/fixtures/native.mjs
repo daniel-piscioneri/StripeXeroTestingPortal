@@ -1,5 +1,5 @@
 // Test preload. All Xero and SMTP calls are intercepted before the application starts.
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import nodemailer from 'nodemailer';
 import Stripe from 'stripe';
 import assert from 'node:assert/strict';
@@ -8,6 +8,9 @@ const organisation='10000000-0000-0000-0000-000000000001';
 const contact='10000000-0000-0000-0000-000000000002';
 const repeating='10000000-0000-0000-0000-000000000003';
 const billingEmail='xero-demo@example.com';
+// Advance the isolated server clock to exercise durable retry deadlines in the browser test.
+const realNow=Date.now.bind(Date);
+Date.now=()=>realNow()+(existsSync(process.env.FIXTURE_CLOCK_STEP)?Number(readFileSync(process.env.FIXTURE_CLOCK_STEP,'utf8'))*370000:0);
 const invoices=[
   {InvoiceID:'10000000-0000-0000-0000-000000000004',InvoiceNumber:'XERO-NATIVE-100'},
   {InvoiceID:'10000000-0000-0000-0000-000000000005',InvoiceNumber:'XERO-REPEAT 1049',Reference:'fixture-monthly-reference',RepeatingInvoiceID:repeating}
@@ -44,6 +47,8 @@ globalThis.fetch=async (input,init)=>{
   if(url.hostname==='identity.xero.com')return Response.json({access_token:'fixture-xero-token',expires_in:1800});
   if(url.hostname!=='api.xero.com')throw new Error('External HTTP is disabled in this fixture');
   if(record==='Organisation')return Response.json({Organisations:[{OrganisationID:organisation,IsDemoCompany:true,CountryCode:'AU',BaseCurrency:'AUD'}]});
+  if(record==='Accounts')return Response.json({Accounts:[{Code:'DEMO',Status:'ACTIVE',Type:'CURRENT',EnablePaymentsToAccount:true,
+    Name:'Private clearing account name',BankAccountNumber:'private-bank-number'}]});
   if(record===contact)return Response.json({Contacts:[{ContactID:contact,ContactStatus:'ACTIVE',EmailAddress:billingEmail}]});
   if(record===repeating)return Response.json({RepeatingInvoices:[{RepeatingInvoiceID:repeating,Type:'ACCREC',Status:'AUTHORISED',
     Contact:{ContactID:contact},Schedule:{Unit:'MONTHLY',Period:1}}]});

@@ -30,6 +30,10 @@ export class Problem extends Error {
 }
 // Only constructed with redacted messages suitable for the protected job history.
 export class OperatorError extends Error {}
+// Only a definite rejection of an accounting write can start the Xero cache wait.
+export class XeroPaymentRejection extends OperatorError {
+  constructor(message:string,readonly checkClearing=false) { super(message); }
+}
 export function minorUnits(value: unknown): number {
   const decimal = String(value);
   if (!/^\d+(\.\d{1,2})?$/.test(decimal)) throw new Problem(409, 'Unsupported invoice amount.');

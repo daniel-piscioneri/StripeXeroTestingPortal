@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { Store } from './store.ts';
-import { day, eligible, OperatorError, Problem, terms, type Method, type Provider, type Invoice } from './domain.ts';
+import { day, eligible, OperatorError, Problem, terms, XeroPaymentRejection, type Method, type Provider, type Invoice } from './domain.ts';
+
+const xeroCacheWait=365_000; // Six-minute Xero idempotency window plus five seconds.
+const backoff=(triesBeforeAttempt:number)=>Math.min(3_600_000,1000*2**triesBeforeAttempt);
 
 export class Engine {
   private working = false;
@@ -283,7 +286,25 @@ export class Engine {
     });
   }
   recoverInterrupted(){
-    return this.db.run("UPDATE jobs SET state='queued' WHERE state='running'").changes;
+    return this.db.transaction(()=>{
+      // Older releases stored the rejection time implicitly in the next due time.
+      const legacy=this.db.all(`SELECT id,tries,due FROM jobs WHERE kind='reconcile' AND state IN ('queued','review')
+        AND error LIKE 'Xero PUT Payments (HTTP 400).%' AND tries>0 AND json_extract(payload,'$.xeroRetryAfter') IS NULL`);
+      for(const job of legacy){
+        const after=job.due-backoff(job.tries-1)+xeroCacheWait;
+        this.db.run("UPDATE jobs SET payload=json_set(payload,'$.xeroRetryAfter',?),due=MAX(due,?) WHERE id=?",after,after,job.id);
+      }
+      return this.db.run("UPDATE jobs SET state='queued' WHERE state='running'").changes;
+    });
+  }
+  async retryJob(id:string){
+    const now=Date.now();
+    const retry=this.db.run(`UPDATE jobs SET state='queued',due=MAX(?,COALESCE(json_extract(payload,'$.xeroRetryAfter'),0)),tries=0,error=NULL
+      WHERE id=? AND (state='review' OR (kind='reconcile' AND state='queued' AND tries>0 AND error IS NOT NULL
+        AND COALESCE(json_extract(payload,'$.xeroRetryAfter'),0)<=?))`,now,id,now);
+    if(!retry.changes)throw new Problem(409,'This job is already scheduled, running or finished. Refresh the dashboard.');
+    this.db.audit('manual job retry',id);
+    await this.work();
   }
   async work(){
     if(this.working)return;
@@ -320,10 +341,17 @@ export class Engine {
           }
           this.db.run("UPDATE jobs SET state='done',error=NULL WHERE id=?",job.id);
         }catch(error){
+          if(job.kind==='reconcile' && error instanceof XeroPaymentRejection){
+            const after=Date.now()+xeroCacheWait;
+            const state=p.xeroRetryAfter?'review':'queued';
+            this.db.run("UPDATE jobs SET state=?,due=?,payload=json_set(payload,'$.xeroRetryAfter',?),error=? WHERE id=?",
+              state,after,after,error.message,job.id);
+            continue;
+          }
           const skip=(job.kind==='collect'||job.kind==='initial') && error instanceof Problem && error.status===409 && error.message.includes('ineligible');
           const diagnostic=error instanceof Problem || error instanceof OperatorError?error.message:'Provider or processing error';
           this.db.run('UPDATE jobs SET state=?,due=?,error=? WHERE id=?',skip?'done':job.tries>=7?'review':'queued',
-            Date.now()+Math.min(3600000,1000*2**job.tries),skip?null:diagnostic,job.id);
+            Date.now()+backoff(job.tries),skip?null:diagnostic,job.id);
         }
       }
     }finally{this.working=false;}

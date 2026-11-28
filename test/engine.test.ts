@@ -225,6 +225,35 @@ test('reopening the SQLite database recovers an interrupted reconciliation job',
   }
 });
 
+test('an upgraded reconciliation job preserves its cache deadline through restart and manual scheduling',async t=>{
+  const {db,mock,engine,invoice}=fixture();
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const original=invoice(0,{},false);
+  const intent=(await engine.initiate(original.id))!;
+  mock.put(intent.id,{...intent,status:'succeeded'});
+  await engine.sync(intent.id,true);
+  const id=db.get("SELECT id FROM jobs WHERE kind='reconcile'").id;
+  const payload=()=>JSON.parse(db.get('SELECT payload FROM jobs WHERE id=?',id).payload);
+  const failedAt=now-30000;
+  db.run("UPDATE jobs SET state='review',tries=8,due=?,error='Xero PUT Payments (HTTP 400). Recorded account rejection.' WHERE id=?",
+    failedAt+128000,id);
+  engine.recoverInterrupted();
+  assert.equal(payload().xeroRetryAfter,failedAt+365000);
+  await engine.retryJob(id);
+  await assert.rejects(engine.retryJob(id),/already scheduled/);
+  engine.recoverInterrupted();
+  now=failedAt+364999;
+  await engine.work();
+  assert.equal(db.get('SELECT state FROM attempts').state,'succeeded');
+  now++;
+  await engine.work();
+  assert.equal(db.get('SELECT state FROM attempts').state,'reconciled');
+  assert.equal(db.get('SELECT count(*) AS n FROM attempts').n,1);
+  assert.equal(db.get('SELECT count(*) AS n FROM reconciliation').n,1);
+  db.db.close();
+});
+
 test('only the verified success event may enqueue reconciliation, even if an older event sees a settled intent',async()=>{
   const {db,mock,engine,invoice}=fixture();
   const i=invoice(0,{},false);

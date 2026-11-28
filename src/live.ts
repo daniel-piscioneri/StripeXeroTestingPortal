@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { eligible, minorUnits, OperatorError, Problem, type Provider, type Intent, type Setup, type Invoice } from './domain.ts';
+import { eligible, minorUnits, OperatorError, Problem, XeroPaymentRejection, type Provider, type Intent, type Setup, type Invoice } from './domain.ts';
 import { Security } from './security.ts';
 import { Store } from './store.ts';
 
@@ -9,6 +9,7 @@ const reference = (value: string | {id:string} | null) => typeof value === 'stri
 
 type XeroValidationRecord={Message?:string;Detail?:string;detail?:string;ValidationErrors?:{Message?:string}[]};
 type XeroPaymentErrors=XeroValidationRecord & {Elements?:XeroValidationRecord[];Payments?:XeroValidationRecord[]};
+const clearingHint='Check XERO_CLEARING_CODE against an active account that accepts payments in the Demo Company.';
 
 // Use validation messages for classification only. Xero can echo customer data in error bodies.
 function paymentValidationHint(body:XeroPaymentErrors|null):string {
@@ -18,8 +19,13 @@ function paymentValidationHint(body:XeroPaymentErrors|null):string {
   const details=messages.filter(m=>typeof m==='string').join(' ');
   if (/idempoten/i.test(details))return 'Check the original payment reference in Xero. Allow six minutes for a cached request to expire before retrying this job.';
   if (/lock date|locked|closed period/i.test(details))return 'Check the payment date against the Xero period lock.';
-  if (/account code|bank account|account.{0,80}(payment|valid|archived|found)|payment.{0,80}account/i.test(details))
-    return 'Check XERO_CLEARING_CODE against an active account that accepts payments in the Demo Company.';
+  if (/account code|bank account|account.{0,80}(payment|valid|archived|found)|payment.{0,80}account/i.test(details)) {
+    if (/account.{0,60}(could not be found|not found|does not exist)/i.test(details))return clearingHint+' Xero reported an account lookup failure.';
+    if (/account.{0,60}archived/i.test(details))return clearingHint+' Xero reported an archived account.';
+    if (/not enabled for payments|payments (are )?not enabled|does not allow payments/i.test(details))return clearingHint+' Xero reported that payments are disabled.';
+    if (/account code.{0,70}(not valid|invalid)|invalid account code/i.test(details))return clearingHint+' Xero reported an invalid account code.';
+    return clearingHint;
+  }
   if (/fully paid|already paid|outstanding|amount due|amount owing|exceed.{0,40}(invoice|amount)|invoice.{0,40}(status|payment)/i.test(details))
     return 'Check the current invoice balance, status and existing payments in Xero.';
   return 'Check the request in the Xero developer API logs.';
@@ -41,7 +47,8 @@ async function accountingError(res:Response,operation:string) {
   }
   const correlation=res.headers.get('xero-correlation-id')??'';
   const trace=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(correlation)?' Xero request ID '+correlation+'.':'';
-  return new OperatorError('Xero '+operation+' (HTTP '+res.status+'). '+hint+trace);
+  const message='Xero '+operation+' (HTTP '+res.status+'). '+hint+trace;
+  return operation==='PUT Payments' && res.status===400 ? new XeroPaymentRejection(message,hint.startsWith(clearingHint)) : new OperatorError(message);
 }
 async function xeroToken(clientId:string,clientSecret:string,values:Record<string,string>):Promise<Tokens>{
   const res = await fetch('https://identity.xero.com/connect/token', {
@@ -220,6 +227,19 @@ export class Live implements Provider {
     const mandate = await this.stripe.mandates.retrieve(id);
     return !mandate.livemode && mandate.status==='active' && mandate.type==='multi_use' && reference(mandate.payment_method)===method;
   }
+  private async describeClearingAccount(tenant:string,code:string):Promise<string> {
+    // Use the exact code used by the worker. Chart names, bank details and raw errors stay out of job history.
+    const label=/^[a-z0-9-]{1,10}$/i.test(code)?'code '+code:'the configured code';
+    const {Accounts}=await this.xero(tenant,'Accounts');
+    if (!Array.isArray(Accounts)) throw new Error('Incomplete chart response');
+    const matches=Accounts.filter(a=>a.Code===code);
+    if (matches.length!==1)return 'The worker used '+label+' without a unique match in the returned chart.';
+    const account=matches[0];
+    const type=/^[A-Z]{2,20}$/.test(account.Type)?' ('+account.Type+')':'';
+    const status=account.Status!=='ACTIVE'?'inactive':account.CurrencyCode && account.CurrencyCode!=='AUD'?'a different currency from AUD':
+      account.Type==='BANK' || account.EnablePaymentsToAccount===true?'currently enabled for payments':'currently disabled for payments';
+    return 'The worker used '+label+type+', '+status+' in the connected Demo Company.';
+  }
   async reconcile(invoice:Invoice,id:string,amount:number,clearing:string,date:string) {
     const tag = 'Stripe '+id;
     const where = new URLSearchParams({where:'Reference=="'+tag+'"'});
@@ -235,7 +255,12 @@ export class Live implements Provider {
     eligible(invoice);
     if (invoice.amount<amount) throw new OperatorError('Xero balance changed after capture. Review the existing invoice payments.');
     const payment={Invoice:{InvoiceID:invoice.id},Account:{Code:clearing},Date:date,Amount:amount/100,Reference:tag};
-    const result = await this.xero(invoice.tenant,'Payments','PUT',{Payments:[payment]},id);
+    const result = await this.xero(invoice.tenant,'Payments','PUT',{Payments:[payment]},id).catch(async error=>{
+      if (!(error instanceof XeroPaymentRejection) || !error.checkClearing)throw error;
+      const account=await this.describeClearingAccount(invoice.tenant,clearing)
+        .catch(()=>'The worker could not read the clearing account details.');
+      throw new XeroPaymentRejection(error.message+' '+account,true);
+    });
     const saved = result.Payments?.[0];
     if (result.Payments?.length!==1 || !saved?.PaymentID || saved.HasValidationErrors || saved.ValidationErrors?.length)
       throw new OperatorError('Xero PUT Payments did not confirm the payment. '+paymentValidationHint(result));

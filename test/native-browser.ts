@@ -14,6 +14,7 @@ const origin='http://127.0.0.1:'+ (process.env.NATIVE_BROWSER_TEST_PORT??'39176'
 const mailbox=join(work,'fixture-mail.jsonl');
 const confirmed=join(work,'fixture-confirmed');
 const clearingReady=join(work,'fixture-clearing-ready');
+const clockStep=join(work,'fixture-clock-step');
 const admin=randomBytes(24).toString('hex');
 const server=spawn(process.execPath,['--import','tsx','--import','./test/fixtures/native.mjs','src/server.ts'],{
   env:{...process.env,PORTAL_MODE:'live-test',PORTAL_ORIGIN:origin,PORT:new URL(origin).port,BIND_ADDRESS:'127.0.0.1',
@@ -22,7 +23,7 @@ const server=spawn(process.execPath,['--import','tsx','--import','./test/fixture
     XERO_CLIENT_ID:'fixture',XERO_CLIENT_SECRET:'fixture',XERO_CLEARING_CODE:'DEMO',EXCLUSIVE_XERO_PAYMENT_WRITER:'yes',
     STRIPE_SECRET:'sk_test_fixture',STRIPE_PUBLISHABLE:'pk_test_fixture',STRIPE_WEBHOOK_SECRET:'whsec_fixture',
     SMTP_HOST:'fixture.invalid',SMTP_PORT:'587',SMTP_USER:'fixture',SMTP_PASSWORD:'fixture',SMTP_FROM:'fixture@example.com',
-    FIXTURE_MAIL:mailbox,FIXTURE_CONFIRMED:confirmed,FIXTURE_CLEARING_READY:clearingReady}
+    FIXTURE_MAIL:mailbox,FIXTURE_CONFIRMED:confirmed,FIXTURE_CLEARING_READY:clearingReady,FIXTURE_CLOCK_STEP:clockStep}
 });
 let startup='';
 server.stderr.on('data',data=>{startup+=String(data);});
@@ -118,21 +119,34 @@ try{
   assert.equal(job.invoice_number,'XERO-NATIVE-100');
   assert.equal(job.amount,64137);
   assert.match(job.error,/PUT Payments \(HTTP 400\).*XERO_CLEARING_CODE.*abbaface/);
-  assert.doesNotMatch(job.error,/@|Private detail/);
+  assert.match(job.error,/code DEMO \(CURRENT\), currently enabled for payments/);
+  assert.doesNotMatch(job.error,/@|Private|private-bank-number/);
+  assert.ok(job.retry_after>Date.now()+350000);
   assert.equal((await invoiceState()).amount,64137);
   assert.equal((await post('admin/retry',{id:job.id})).status,403);
+  assert.equal((await post('admin/retry',{id:job.id},admin)).status,409);
   const operator=await browser.newPage();
   await operator.goto(origin+'/admin');
   await operator.getByLabel('Dashboard access token').fill(admin);
   await operator.getByRole('button',{name:'Unlock'}).click();
   const jobRow=operator.getByRole('row').filter({hasText:job.id});
   await jobRow.getByText('XERO-NATIVE-100',{exact:true}).waitFor();
+  assert.equal(await jobRow.getByRole('button').count(),0);
+  await writeFile(clockStep,'1');
+  await waitFor(async()=>{
+    const snapshot=await (await fetch(origin+'/api/admin/state',{headers:{Authorization:'Bearer '+admin}})).json();
+    return snapshot.jobs.find((j:{id:string;state:string})=>j.id===job.id && j.state==='review');
+  });
+  await operator.getByRole('button',{name:'Refresh dashboard',exact:true}).click();
   const retried=operator.waitForResponse(r=>r.url().endsWith('/api/admin/retry'));
-  await jobRow.getByRole('button',{name:'Retry reconciliation'}).click();
+  await jobRow.getByRole('button',{name:'Schedule reconciliation retry'}).click();
   assert.equal((await retried).status(),200);
   await operator.close();
   await writeFile(clearingReady,'fixture account enabled');
+  assert.equal((await invoiceState()).amount,64137);
+  await writeFile(clockStep,'2');
   await waitFor(async()=> (await invoiceState()).status==='PAID'?true:undefined);
+  await rm(clockStep);
   assert.equal((await invoiceState()).amount,0);
   const state=await (await fetch(origin+'/api/admin/state',{headers:{Authorization:'Bearer '+admin}})).json();
   assert.ok(state.audit.some((entry:{action:string;subject:string})=>entry.action==='Verification email accepted by SMTP' && entry.subject===challenge));
