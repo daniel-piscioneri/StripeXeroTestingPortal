@@ -28,6 +28,8 @@ export interface Provider {
 export class Problem extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
+// Only constructed with redacted messages suitable for the protected job history.
+export class OperatorError extends Error {}
 export function minorUnits(value: unknown): number {
   const decimal = String(value);
   if (!/^\d+(\.\d{1,2})?$/.test(decimal)) throw new Problem(409, 'Unsupported invoice amount.');

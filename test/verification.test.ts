@@ -134,10 +134,50 @@ test('Xero reconciliation sends the original invoice ID, fixed payment date, and
     posted++;
     assert.equal(init.method,'PUT');
     assert.equal(new Headers(init.headers).get('idempotency-key'),'pi_fixture');
-    assert.deepEqual(JSON.parse(String(init.body)),{Invoice:{InvoiceID:invoice.id},Account:{Code:'499'},
-      Date:'2026-11-26',Amount:641.37,Reference:'Stripe pi_fixture'});
+    assert.deepEqual(JSON.parse(String(init.body)),{Payments:[{Invoice:{InvoiceID:invoice.id},Account:{Code:'499'},
+      Date:'2026-11-26',Amount:641.37,Reference:'Stripe pi_fixture'}]});
     return Response.json({Payments:[{PaymentID:'fixture-reconciliation'}]});
   });
   assert.equal(await live.reconcile(invoice,'pi_fixture',64137,'499','2026-11-26'),'fixture-reconciliation');
   assert.equal(posted,1);
+});
+
+test('reconciliation retry recognises a Xero payment after a lost response and rejects a conflicting reference',async t=>{
+  const {db,invoice}=verifierFixture();
+  const live=new Live(db,new Security(randomBytes(32)),{XERO_AUTH_MODE:'custom',
+    STRIPE_SECRET:'sk_test_placeholder',STRIPE_PUBLISHABLE:'pk_test_placeholder'});
+  const payment={PaymentID:'existing-payment',Invoice:{InvoiceID:invoice.id},Reference:'Stripe pi_original',
+    Account:{Code:'499'},Amount:641.37,Status:'AUTHORISED'};
+  let writes=0;
+  t.mock.method(globalThis,'fetch',async (url:string,init:RequestInit)=>{
+    if(url.startsWith('https://identity.xero.com/'))return Response.json({access_token:'fixture',expires_in:1800});
+    if(url.endsWith('/Organisation'))return Response.json({Organisations:[{OrganisationID:invoice.tenant,IsDemoCompany:true,CountryCode:'AU',BaseCurrency:'AUD'}]});
+    if(init.method==='GET')return Response.json({Payments:writes?[payment]:[]});
+    writes++;
+    throw new TypeError('private upstream message');
+  });
+  const reconcile=()=>live.reconcile(invoice,'pi_original',64137,'499','2026-11-26');
+  await assert.rejects(reconcile(),/PUT Payments returned no HTTP response/);
+  invoice.amount=0; invoice.status='PAID';
+  assert.equal(await reconcile(),'existing-payment');
+  payment.Invoice.InvoiceID='other-invoice';
+  await assert.rejects(reconcile(),/conflicting details/);
+  assert.equal(writes,1);
+});
+
+test('Xero payment errors identify permissions and validation failures without storing raw provider text',async t=>{
+  const {db,invoice}=verifierFixture();
+  const live=new Live(db,new Security(randomBytes(32)),{XERO_AUTH_MODE:'custom',
+    STRIPE_SECRET:'sk_test_placeholder',STRIPE_PUBLISHABLE:'pk_test_placeholder'});
+  let allowRead=false;
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    if(url.startsWith('https://identity.xero.com/'))return Response.json({access_token:'fixture',expires_in:1800});
+    if(url.endsWith('/Organisation'))return Response.json({Organisations:[{OrganisationID:invoice.tenant,IsDemoCompany:true,CountryCode:'AU',BaseCurrency:'AUD'}]});
+    if(init.method==='GET')return allowRead?Response.json({Payments:[]}):new Response('private account data',{status:403});
+    return Response.json({Payments:[{HasValidationErrors:true,ValidationErrors:[{Message:'Date is before lock date, private customer data.'}]}]});
+  });
+  const reconcile=()=>live.reconcile(invoice,'pi_error',64137,'499','2026-11-26');
+  await assert.rejects(reconcile(),{message:'Xero GET Payments (HTTP 403). Check the Xero connection permission to read payments.'});
+  allowRead=true;
+  await assert.rejects(reconcile(),{message:'Xero PUT Payments did not confirm the payment. Check the payment date against the Xero period lock.'});
 });

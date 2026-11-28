@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Store } from './store.ts';
-import { day, eligible, Problem, terms, type Method, type Provider, type Invoice } from './domain.ts';
+import { day, eligible, OperatorError, Problem, terms, type Method, type Provider, type Invoice } from './domain.ts';
 
 export class Engine {
   private working = false;
@@ -260,7 +260,7 @@ export class Engine {
     if(!p || p.state!=='succeeded')return;
     const i=await this.provider.invoice(p.tenant,p.invoice);
     const ownership=this.db.get('SELECT contact FROM invoices WHERE tenant=? AND id=?',p.tenant,p.invoice);
-    if(i.contact!==ownership?.contact || i.currency.toLowerCase()!==p.currency)throw new Error('Invoice ownership or currency changed');
+    if(i.contact!==ownership?.contact || i.currency.toLowerCase()!==p.currency)throw new OperatorError('Xero invoice ownership or currency changed. Review the original invoice.');
     const {clearing_code}=this.db.get('SELECT clearing_code FROM organizations WHERE id=?',p.tenant);
     const payment=await this.provider.reconcile(i,p.intent,p.amount,clearing_code,date);
     this.db.transaction(()=>{
@@ -321,8 +321,9 @@ export class Engine {
           this.db.run("UPDATE jobs SET state='done',error=NULL WHERE id=?",job.id);
         }catch(error){
           const skip=(job.kind==='collect'||job.kind==='initial') && error instanceof Problem && error.status===409 && error.message.includes('ineligible');
+          const diagnostic=error instanceof Problem || error instanceof OperatorError?error.message:'Provider or processing error';
           this.db.run('UPDATE jobs SET state=?,due=?,error=? WHERE id=?',skip?'done':job.tries>=7?'review':'queued',
-            Date.now()+Math.min(3600000,1000*2**job.tries),skip?null:error instanceof Problem?error.message:'Provider or processing error',job.id);
+            Date.now()+Math.min(3600000,1000*2**job.tries),skip?null:diagnostic,job.id);
         }
       }
     }finally{this.working=false;}

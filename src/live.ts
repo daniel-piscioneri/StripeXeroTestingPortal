@@ -1,17 +1,54 @@
 import Stripe from 'stripe';
-import { eligible, minorUnits, Problem, type Provider, type Intent, type Setup, type Invoice } from './domain.ts';
+import { eligible, minorUnits, OperatorError, Problem, type Provider, type Intent, type Setup, type Invoice } from './domain.ts';
 import { Security } from './security.ts';
 import { Store } from './store.ts';
 
 type Tokens = {access_token:string;refresh_token?:string;expires_in:number; expires?:number};
 const accountingAPI='https://api.xero.com/api.xro/2.0/';
 const reference = (value: string | {id:string} | null) => typeof value === 'string' ? value : value?.id;
+
+type XeroValidationRecord={Message?:string;Detail?:string;detail?:string;ValidationErrors?:{Message?:string}[]};
+type XeroPaymentErrors=XeroValidationRecord & {Elements?:XeroValidationRecord[];Payments?:XeroValidationRecord[]};
+
+// Use validation messages for classification only. Xero can echo customer data in error bodies.
+function paymentValidationHint(body:XeroPaymentErrors|null):string {
+  const records=[body,...(Array.isArray(body?.Elements)?body.Elements:[]),...(Array.isArray(body?.Payments)?body.Payments:[])];
+  const messages=records.flatMap(record=>[record?.Message,record?.Detail,record?.detail,
+    ...(Array.isArray(record?.ValidationErrors)?record.ValidationErrors.map(v=>v?.Message):[])]);
+  const details=messages.filter(m=>typeof m==='string').join(' ');
+  if (/idempoten/i.test(details))return 'Check the original payment reference in Xero. Allow six minutes for a cached request to expire before retrying this job.';
+  if (/lock date|locked|closed period/i.test(details))return 'Check the payment date against the Xero period lock.';
+  if (/account code|bank account|account.{0,80}(payment|valid|archived|found)|payment.{0,80}account/i.test(details))
+    return 'Check XERO_CLEARING_CODE against an active account that accepts payments in the Demo Company.';
+  if (/fully paid|already paid|outstanding|amount due|amount owing|exceed.{0,40}(invoice|amount)|invoice.{0,40}(status|payment)/i.test(details))
+    return 'Check the current invoice balance, status and existing payments in Xero.';
+  return 'Check the request in the Xero developer API logs.';
+}
+
+async function accountingError(res:Response,operation:string) {
+  let hint='Check the request in the Xero developer API logs.';
+  if (res.status===401 || res.status===403) {
+    hint=operation.endsWith('Payments')?'Check the Xero connection permission to '+(operation.startsWith('GET')?'read':'write')+' payments.':
+      'Check the Xero connection permissions.';
+  } else if (res.status===429) hint='Xero rate limit reached. Allow the queued retry to run.';
+  else if (res.status>=500) hint='Xero reported a service error. Check the next retry.';
+  else if (operation.endsWith('Payments')) {
+    const response=await res.text().catch(()=>'');
+    let body:XeroPaymentErrors|null;
+    try { body=JSON.parse(response); }
+    catch { body={Message:response}; }
+    hint=paymentValidationHint(body);
+  }
+  const correlation=res.headers.get('xero-correlation-id')??'';
+  const trace=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(correlation)?' Xero request ID '+correlation+'.':'';
+  return new OperatorError('Xero '+operation+' (HTTP '+res.status+'). '+hint+trace);
+}
 async function xeroToken(clientId:string,clientSecret:string,values:Record<string,string>):Promise<Tokens>{
   const res = await fetch('https://identity.xero.com/connect/token', {
     method:'POST', headers:{Authorization:'Basic '+Buffer.from(clientId+':'+clientSecret).toString('base64')},
     body:new URLSearchParams(values), signal:AbortSignal.timeout(20000)
   });
-  if (!res.ok) throw new Error('Xero token exchange failed (HTTP '+res.status+'). Check the app credentials and authorisation.');
+  if (!res.ok) throw new OperatorError('Xero token exchange failed (HTTP '+res.status+'). Check the app credentials and authorisation.');
   const token = await res.json() as Tokens;
   if(!token.access_token || !Number.isFinite(token.expires_in) || token.expires_in<=0)throw new Error('Invalid Xero token response');
   token.expires = Date.now() + token.expires_in * 1000;
@@ -86,17 +123,19 @@ export class Live implements Provider {
     return refresh;
   }
   private async xero(tenant: string, path: string, method = 'GET', body?: unknown, key?: string) {
+    const operation=method+' '+path.split(/[/?]/,1)[0];
     const request = (token:string) => fetch(accountingAPI+path,{
       method, headers:{Authorization:'Bearer '+token,...(!this.custom?{'Xero-Tenant-Id':tenant}:{}),Accept:'application/json',
       'Content-Type':'application/json',...(key?{'Idempotency-Key':key}:{})},
       body:body === undefined ? undefined : JSON.stringify(body), signal:AbortSignal.timeout(20000)
     });
     const token = await this.token(tenant);
-    let res = await request(token);
-    if (res.status === 401) res = await request(await this.token(tenant,token));
-    if(res.status===404)throw new Problem(404,'Xero record unavailable.');
-    if (!res.ok) throw new Error('Xero API HTTP '+res.status);
-    return res.json();
+    const send=(access:string)=>request(access).catch(()=>{throw new OperatorError('Xero '+operation+' returned no HTTP response. Check connectivity and the next retry.');});
+    let res = await send(token);
+    if (res.status === 401) res = await send(await this.token(tenant,token));
+    if(res.status===404 && !operation.endsWith('Payments'))throw new Problem(404,'Xero record unavailable.');
+    if (!res.ok) throw await accountingError(res,operation);
+    return res.json().catch(()=>{throw new OperatorError('Xero '+operation+' returned an unreadable response.');});
   }
   async invoice(tenant:string,id:string):Promise<Invoice> {
     const {Invoices:[invoice]} = await this.xero(tenant,'Invoices/'+encodeURIComponent(id));
@@ -185,18 +224,21 @@ export class Live implements Provider {
     const tag = 'Stripe '+id;
     const where = new URLSearchParams({where:'Reference=="'+tag+'"'});
     const {Payments} = await this.xero(invoice.tenant,'Payments?'+where);
-    if (!Array.isArray(Payments)) throw new Error('Xero payment lookup incomplete');
+    if (!Array.isArray(Payments)) throw new OperatorError('Xero GET Payments returned an incomplete payment list.');
     if (Payments.length) {
       const match = Payments[0];
-      if (Payments.length!==1 || match.Invoice?.InvoiceID!==invoice.id || minorUnits(match.Amount)!==amount || match.Status==='DELETED' || (match.Account?.Code && match.Account.Code!==clearing)) throw new Error('Xero payment reference mismatch');
+      if (Payments.length!==1 || typeof match?.PaymentID!=='string' || !match.PaymentID || match.Reference!==tag || match.Invoice?.InvoiceID!==invoice.id ||
+        minorUnits(match.Amount)!==amount || match.Status==='DELETED' || (match.Account?.Code && match.Account.Code!==clearing))
+        throw new OperatorError('Existing Xero payment reference has conflicting details. Review the payment in Xero.');
       return match.PaymentID as string;
     }
     eligible(invoice);
-    if (invoice.amount<amount) throw new Error('Xero balance changed after capture. Manual reconciliation required.');
-    const result = await this.xero(invoice.tenant,'Payments','PUT',{Invoice:{InvoiceID:invoice.id},Account:{Code:clearing},
-      Date:date,Amount:amount/100,Reference:tag},id);
+    if (invoice.amount<amount) throw new OperatorError('Xero balance changed after capture. Review the existing invoice payments.');
+    const payment={Invoice:{InvoiceID:invoice.id},Account:{Code:clearing},Date:date,Amount:amount/100,Reference:tag};
+    const result = await this.xero(invoice.tenant,'Payments','PUT',{Payments:[payment]},id);
     const saved = result.Payments?.[0];
-    if (!saved?.PaymentID || saved.HasValidationErrors) throw new Error('Xero rejected payment');
+    if (result.Payments?.length!==1 || !saved?.PaymentID || saved.HasValidationErrors || saved.ValidationErrors?.length)
+      throw new OperatorError('Xero PUT Payments did not confirm the payment. '+paymentValidationHint(result));
     return saved.PaymentID as string;
   }
 }

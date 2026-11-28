@@ -230,7 +230,10 @@ app.get('/api/admin/state',async(_req,res)=>{
     reconciliation:db.all(`SELECT r.*,p.intent,p.amount,i.id AS invoice_id,i.number AS invoice_number FROM reconciliation r
       JOIN attempts p ON p.id=r.attempt JOIN invoices i ON i.tenant=p.tenant AND i.id=p.invoice
       WHERE i.tenant=? ORDER BY r.updated DESC LIMIT 100`,tenant),
-    jobs:db.all('SELECT id,kind,state,tries,error FROM jobs ORDER BY due DESC LIMIT 100'),
+    jobs:db.all(`SELECT j.id,j.kind,j.state,j.tries,j.error,i.number AS invoice_number,p.amount FROM jobs j
+      LEFT JOIN attempts p ON j.kind='reconcile' AND p.id=json_extract(j.payload,'$.id') AND p.tenant=?
+      LEFT JOIN invoices i ON i.tenant=p.tenant AND i.id=p.invoice
+      ORDER BY (j.kind='reconcile' AND j.state IN ('queued','running','review')) DESC,j.due DESC LIMIT 100`,tenant),
     events:db.all('SELECT source,id,payload,created FROM events ORDER BY created DESC LIMIT 100'),
     audit:db.all('SELECT * FROM audit ORDER BY id DESC LIMIT 100')});
 });
@@ -271,7 +274,9 @@ app.post('/api/admin/cap',(req,res)=>{
 app.post('/api/admin/detect',async(_req,res)=>{engine.scheduleScan(true);const count=engine.detect();await engine.work();res.json({count});});
 app.post('/api/admin/retry',async(req,res)=>{
   if(typeof req.body.id!=='string')throw new Problem(400,'Job ID required.');
-  db.run("UPDATE jobs SET state='queued',due=?,tries=0 WHERE id=? AND state='review'",Date.now(),req.body.id);
+  const retry=db.run(`UPDATE jobs SET state='queued',due=?,tries=0,error=NULL WHERE id=? AND
+    (state='review' OR (kind='reconcile' AND state='queued' AND tries>0 AND error IS NOT NULL))`,Date.now(),req.body.id);
+  if (!retry.changes)throw new Problem(409,'This job is no longer waiting for a retry. Refresh the dashboard.');
   db.audit('manual job retry',req.body.id);await engine.work();res.json({ok:true});
 });
 app.post('/api/admin/seed',async(req,res)=>{

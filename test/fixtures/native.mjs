@@ -53,11 +53,16 @@ globalThis.fetch=async (input,init)=>{
   }
   if(record==='Payments'){
     if(init.method==='PUT'){
-      const entry=JSON.parse(init.body);
+      const {Payments:batch}=JSON.parse(init.body);
+      assert.equal(batch?.length,1);
+      const [entry]=batch;
       assert.equal(entry.Invoice.InvoiceID,invoices[0].InvoiceID);
       assert.equal(entry.Reference,'Stripe pi_fixture');
       assert.equal(entry.Account.Code,'DEMO');
       assert.equal(entry.Amount,invoices[0].AmountDue);
+      if(!existsSync(process.env.FIXTURE_CLEARING_READY))return Response.json({
+        Elements:[{ValidationErrors:[{Message:'Account code is not valid. Private detail: '+billingEmail}]}]
+      },{status:400,headers:{'xero-correlation-id':'abbaface-1234-4321-8765-123412341234'}});
       invoices[0].AmountDue=0;
       invoices[0].Status='PAID';
       payments.push({...entry,PaymentID:'fixture-xero-payment'});

@@ -52,8 +52,9 @@ async function dashboard(){
       [button('Simulate success',async()=>{await api('admin/settle',token,{id:row.intent});await dashboard();}),
        button('Simulate failure',async()=>{await api('admin/settle',token,{id:row.intent,fail:true});await dashboard();})]:[]),
     table('Xero reconciliation',s.reconciliation,['invoice_number','invoice_id','intent','amount','xero_payment','state','updated']),
-    table('Background jobs',s.jobs,['id','kind','state','tries','error'],row=>row.state==='review'?
-      [button('Retry job',async()=>{await api('admin/retry',token,{id:row.id});await dashboard();})]:[]),
+    table('Background jobs',s.jobs,['id','kind','invoice_number','amount','state','tries','error'],row=>
+      row.state==='review' || (row.kind==='reconcile' && row.state==='queued' && row.tries>0 && row.error)?
+      [button(row.kind==='reconcile'?'Retry reconciliation':'Retry job',async()=>{await api('admin/retry',token,{id:row.id});await dashboard();})]:[]),
     table('Webhook history',s.events,['source','id','payload','created']),table('Audit history',s.audit,['action','subject','created'])
   );
 }
